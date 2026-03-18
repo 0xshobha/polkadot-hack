@@ -1,0 +1,4218 @@
+Directory structure:
+└── polkadot-hack/
+    ├── README.md
+    ├── .env.example
+    ├── contracts/
+    │   ├── hardhat.config.js
+    │   ├── package.json
+    │   ├── contracts/
+    │   │   ├── core/
+    │   │   │   ├── PolkaYieldXVault.sol
+    │   │   │   ├── PUSDStablecoin.sol
+    │   │   │   └── WPAS.sol
+    │   │   ├── interfaces/
+    │   │   │   └── IERC20Precompile.sol
+    │   │   ├── optimizer/
+    │   │   │   └── YieldOptimizer.sol
+    │   │   ├── oracle/
+    │   │   │   └── MockPriceOracle.sol
+    │   │   ├── staking/
+    │   │   │   ├── IStakingManager.sol
+    │   │   │   └── StakingManager.sol
+    │   │   └── xcm/
+    │   │       ├── IXcm.sol
+    │   │       └── YieldRouter.sol
+    │   ├── ignition/
+    │   │   └── modules/
+    │   │       └── PolkaYieldX.js
+    │   ├── scripts/
+    │   │   ├── deploy.js
+    │   │   ├── interact.js
+    │   │   └── keeper.js
+    │   └── test/
+    │       ├── MockPriceOracle.test.js
+    │       ├── PolkaYieldXVault.test.js
+    │       ├── PUSDStablecoin.test.js
+    │       └── StakingManager.test.js
+    └── frontend/
+        ├── next-env.d.ts
+        ├── next.config.js
+        ├── package.json
+        ├── postcss.config.js
+        ├── tailwind.config.js
+        ├── tsconfig.json
+        └── src/
+            ├── app/
+            │   ├── globals.css
+            │   ├── layout.tsx
+            │   ├── page.tsx
+            │   ├── sitemap.ts
+            │   ├── dashboard/
+            │   │   └── page.tsx
+            │   └── vault/
+            │       └── page.tsx
+            ├── components/
+            │   ├── Footer.tsx
+            │   ├── Header.tsx
+            │   ├── StatsPanel.tsx
+            │   ├── TransactionHistory.tsx
+            │   ├── VaultCard.tsx
+            │   └── WalletConnect.tsx
+            ├── hooks/
+            │   ├── useStablecoin.ts
+            │   ├── useVault.ts
+            │   └── useWallet.ts
+            ├── types/
+            │   └── index.ts
+            └── utils/
+                ├── constants.ts
+                ├── contracts.ts
+                └── viem.ts
+
+================================================
+FILE: README.md
+================================================
+# PolkaYieldX
+
+**Hybrid Native-Staked Yield-Bearing Stablecoin Vault on Polkadot Hub**
+
+The first yield-bearing stablecoin on Polkadot Hub backed by auto-staked native DOT, tokenized as ERC4626 shares, with XCM for cross-parachain yield optimization and an on-chain heuristic optimizer.
+
+> **Polkadot Solidity Hackathon 2026** -- Tracks: EVM + DeFi/Stablecoin + AI | PVM Smart Contracts | OpenZeppelin Sponsor
+
+### Live Links
+
+| Resource | Link |
+|----------|------|
+| Live App | [polkayieldx.vercel.app](https://polkayieldx.vercel.app) *(update after Vercel deploy)* |
+| Block Explorer | [blockscout-testnet.polkadot.io](https://blockscout-testnet.polkadot.io/) *(search deployed addresses)* |
+| Demo Video | *(add 2-min walkthrough link)* |
+| Faucet | [faucet.polkadot.io](https://faucet.polkadot.io/) |
+
+### Deployed Contracts (Polkadot Hub TestNet)
+
+> Update these after running `npx hardhat run scripts/deploy.js --network polkadotHubTestnet`
+
+| Contract | Address |
+|----------|---------|
+| WPAS | `0x...` |
+| PUSDStablecoin | `0x...` |
+| StakingManager | `0x...` |
+| PolkaYieldXVault | `0x...` |
+| YieldRouter | `0x...` |
+| YieldOptimizer | `0x...` |
+
+---
+
+## Table of Contents
+
+- [Overview](#overview)
+- [Architecture](#architecture)
+- [Smart Contracts](#smart-contracts)
+- [Frontend](#frontend)
+- [Quick Start](#quick-start)
+- [Deployment](#deployment)
+- [Testing](#testing)
+- [Code Walkthrough](#code-walkthrough)
+- [Hackathon Tracks](#hackathon-tracks)
+- [Tech Stack](#tech-stack)
+- [Project Structure](#project-structure)
+
+---
+
+## Overview
+
+PolkaYieldX is a multi-contract DeFi system deployed on Polkadot Hub's EVM environment:
+
+1. **User deposits PAS** (native token) into an ERC4626 vault
+2. **Vault auto-stakes** via the StakingManager abstraction layer
+3. **pUSD stablecoin is minted** at 150% collateral ratio
+4. **YieldOptimizer** evaluates yield sources and triggers rebalancing on-chain
+5. **YieldRouter** sends XCM messages to parachains for cross-chain yield routing
+6. **Withdrawal** burns pUSD, unstakes, and returns PAS to the user
+
+### Key Differentiators
+
+- **Real precompile usage**: XCM precompile at `0x...0a0000` for cross-chain messaging
+- **Interface-ready staking**: `IStakingManager` designed for the native staking precompile (polkadot-sdk#8367)
+- **Production-grade security**: OpenZeppelin v5 with ERC4626, AccessControl, ReentrancyGuard, Pausable
+- **Fully composable**: ERC4626 standard means other protocols can build on top
+- **On-chain optimizer**: Deterministic heuristic decision engine, not off-chain API calls
+
+---
+
+## Architecture
+
+```
+User (MetaMask)
+     |
+     | deposit PAS
+     v
+PolkaYieldXVault (ERC4626 + AccessControl + ReentrancyGuard + Pausable)
+     |                    |                    |
+     | mint pUSD          | stake              | optimize
+     v                    v                    v
+PUSDStablecoin       StakingManager        YieldOptimizer
+(ERC20+Burnable)     (Mock / Precompile)   (Heuristic AI)
+                                                |
+                                                v
+                                           YieldRouter
+                                                |
+                                           XCM Precompile
+                                           (0x...0a0000)
+                                                |
+                                           Parachains
+```
+
+### Data Flow: Deposit
+
+```
+1. User sends PAS to WPAS contract (wrap native token to ERC20)
+2. User approves vault to spend WPAS
+3. User calls vault.deposit(amount, receiver)
+4. ERC4626 pulls WPAS from user into vault
+5. Vault calls stakingManager.stake(amount) -- accounting layer
+6. Vault mints ERC4626 shares to user
+7. Vault mints pUSD = amount * 10000 / 15000 to user
+```
+
+### Data Flow: Withdraw
+
+```
+1. User approves vault to burn their pUSD
+2. User calls vault.redeem(shares, receiver, owner)
+3. Vault calls stakingManager.unstake(amount) -- accounting layer
+4. Vault burns pUSD proportional to withdrawn assets
+5. ERC4626 burns shares and transfers WPAS to user
+6. User unwraps WPAS to native PAS (optional)
+```
+
+---
+
+## Smart Contracts
+
+All contracts are in `contracts/contracts/` and compile with Solidity 0.8.28.
+
+### PolkaYieldXVault.sol (core/PolkaYieldXVault.sol)
+
+The centerpiece. Inherits ERC4626 for standardized vault share accounting.
+
+```solidity
+contract PolkaYieldXVault is ERC4626, AccessControl, ReentrancyGuard, Pausable {
+    IStakingManager public immutable stakingManager;
+    PUSDStablecoin public immutable stablecoin;
+    uint256 public collateralRatioBps; // 15000 = 150%
+}
+```
+
+**Key overrides:**
+- `_deposit()` -- after ERC4626 pulls tokens, stakes via StakingManager and mints pUSD
+- `_withdraw()` -- unstakes, burns pUSD proportionally, then ERC4626 transfers assets out
+- `totalAssets()` -- returns vault's actual WPAS balance
+- `projectedTotalValue()` -- includes simulated staking rewards for display
+- `harvestYield()` -- compounds rewards (OPTIMIZER_ROLE only)
+
+**Roles:**
+- `DEFAULT_ADMIN_ROLE` -- manages other roles, sets collateral ratio
+- `OPTIMIZER_ROLE` -- triggers yield harvesting
+- `GUARDIAN_ROLE` -- emergency pause/unpause
+
+### PUSDStablecoin.sol (core/PUSDStablecoin.sol)
+
+Mintable/burnable ERC20 stablecoin.
+
+```solidity
+contract PUSDStablecoin is ERC20, ERC20Burnable, AccessControl {
+    bytes32 public constant MINTER_ROLE = keccak256("MINTER_ROLE");
+    function mint(address to, uint256 amount) external onlyRole(MINTER_ROLE);
+}
+```
+
+Only the vault contract holds MINTER_ROLE. Any holder can burn their own tokens.
+
+### StakingManager.sol (staking/StakingManager.sol)
+
+Mock staking implementation behind the `IStakingManager` interface.
+
+```solidity
+interface IStakingManager {
+    function stake(uint256 amount) external;
+    function unstake(uint256 amount) external;
+    function claimRewards() external returns (uint256 rewards);
+    function getStakedBalance() external view returns (uint256);
+    function getRewards() external view returns (uint256);
+    function getTotalValue() external view returns (uint256);
+}
+```
+
+The mock accrues yield based on configurable APY (default 12%) and elapsed time.
+Designed so the implementation can be swapped for the real staking precompile
+when `paritytech/polkadot-sdk#8367` ships -- zero changes to the vault contract.
+
+### YieldRouter.sol (xcm/YieldRouter.sol)
+
+Integrates with the Polkadot Hub XCM precompile for cross-chain operations.
+
+```solidity
+contract YieldRouter is AccessControl {
+    address public constant XCM_PRECOMPILE = 0x00000000000000000000000000000000000a0000;
+
+    function sendYieldRequest(uint256 routeId, bytes calldata xcmMessage) external;
+    function estimateWeight(bytes calldata message) external view returns (IXcm.Weight memory);
+    function getBestRoute() external view returns (uint256 bestRouteId, uint256 bestApy);
+}
+```
+
+Manages parachain yield routes with SCALE-encoded destinations. Each route has an
+estimated APY and active/inactive status. The XCM precompile's `send()` dispatches
+cross-chain messages to parachains.
+
+### YieldOptimizer.sol (optimizer/YieldOptimizer.sol)
+
+On-chain heuristic yield optimizer. The "AI" component.
+
+```solidity
+contract YieldOptimizer is AccessControl {
+    struct YieldSource {
+        string name;
+        uint256 currentApyBps;
+        uint256 allocationBps;
+        bool active;
+    }
+
+    function evaluate() public view returns (uint256 bestSourceId, uint256 bestApy, bool shouldRebalance);
+    function rebalance() external onlyRole(KEEPER_ROLE);
+}
+```
+
+**Strategy logic:**
+1. Iterates all active yield sources
+2. Finds the highest APY source
+3. Compares against current allocation
+4. If differential exceeds threshold, recommends rebalance
+5. `rebalance()` shifts allocation to optimal source with cooldown enforcement
+
+### WPAS.sol (core/WPAS.sol)
+
+Wrapped PAS (like WETH). Wraps native PAS into ERC20 for ERC4626 compatibility.
+
+```solidity
+contract WPAS is ERC20 {
+    function deposit() public payable; // PAS -> WPAS
+    function withdraw(uint256 amount) public; // WPAS -> PAS
+}
+```
+
+---
+
+## Frontend
+
+Next.js application with Tailwind CSS and viem for blockchain interaction.
+
+### Pages
+
+| Route | Description |
+|-------|-------------|
+| `/` | Landing page with hero, protocol stats, and feature cards |
+| `/vault` | Deposit/withdraw interface with real-time balance display |
+| `/dashboard` | Portfolio overview with positions, yield info, and activity |
+
+### Key Hooks
+
+- `useWallet()` -- MetaMask connection, chain switching, account tracking
+- `useVault(address)` -- Vault stats, user position, deposit/withdraw transactions
+- `useStablecoin()` -- pUSD total supply tracking
+
+### Wallet Integration
+
+The app auto-detects MetaMask and prompts to add/switch to Polkadot Hub TestNet:
+
+```typescript
+// Chain configuration
+{
+  id: 420420417,
+  name: "Polkadot Hub TestNet",
+  nativeCurrency: { name: "PAS", symbol: "PAS", decimals: 18 },
+  rpcUrl: "https://eth-rpc-testnet.polkadot.io/"
+}
+```
+
+---
+
+## Quick Start
+
+### Prerequisites
+
+- Node.js >= 18
+- MetaMask browser extension
+- PAS tokens from faucet (https://faucet.polkadot.io/)
+
+### Setup
+
+```bash
+git clone <repo-url> polkadot-hack
+cd polkadot-hack
+cp .env.example .env
+# Edit .env with your private key
+```
+
+### Compile and Test Contracts
+
+```bash
+cd contracts
+npm install
+npx hardhat compile
+npx hardhat test
+```
+
+### Deploy to TestNet
+
+```bash
+npx hardhat run scripts/deploy.js --network polkadotHubTestnet
+# Copy output addresses into .env and frontend/src/utils/constants.ts
+```
+
+### Run Frontend
+
+```bash
+cd ../frontend
+npm install
+npm run dev
+# Open http://localhost:3000
+```
+
+---
+
+## Deployment
+
+See [hack/DEPLOYMENT.md](hack/DEPLOYMENT.md) for the step-by-step deployment guide.
+
+The deployment script (`contracts/scripts/deploy.js`) handles:
+1. Deploying all 6 contracts (WPAS, pUSD, StakingManager, Vault, YieldRouter, YieldOptimizer)
+2. Setting up all role permissions (MINTER, VAULT, OPTIMIZER, KEEPER, ROUTER)
+3. Outputting all contract addresses
+
+---
+
+## Testing
+
+All 30 tests pass:
+
+```
+PUSDStablecoin (7 tests)
+  - Deployment: name, symbol, admin role, zero address revert
+  - Minting: role-restricted minting
+  - Burning: self-burn, burnFrom with approval
+
+StakingManager (9 tests)
+  - Deployment: APY config, zero initial balance
+  - Staking: balance tracking, zero amount revert, role restriction
+  - Unstaking: balance reduction, insufficient balance revert
+  - Rewards: time-based accrual, total value, claim and reset
+
+PolkaYieldXVault (14 tests)
+  - Deployment: name, symbol, asset, collateral ratio
+  - Deposit: share minting, pUSD minting at ratio, staking update
+  - Withdraw: pUSD burn, WPAS return, full cycle
+  - Yield: harvest and compound
+  - Pausable: emergency stop and resume
+  - Admin: collateral ratio update, minimum enforcement
+```
+
+---
+
+## Code Walkthrough
+
+### How the Vault Deposit Works
+
+The `_deposit` override in `PolkaYieldXVault.sol` is the core mechanism:
+
+```solidity
+function _deposit(address caller, address receiver, uint256 assets, uint256 shares)
+    internal override
+{
+    // ERC4626 pulls WPAS from caller and mints shares
+    super._deposit(caller, receiver, assets, shares);
+
+    // Track in staking manager (accounting layer)
+    stakingManager.stake(assets);
+    totalStaked += assets;
+
+    // Mint pUSD: assets * 10000 / 15000 (150% collateral)
+    uint256 pusdAmount = _assetsToPUSD(assets);
+    stablecoin.mint(receiver, pusdAmount);
+    totalPUSDMinted += pusdAmount;
+}
+```
+
+### How XCM Integration Works
+
+The `YieldRouter` uses the Polkadot Hub XCM precompile:
+
+```solidity
+address public constant XCM_PRECOMPILE = 0x00000000000000000000000000000000000a0000;
+
+function sendYieldRequest(uint256 routeId, bytes calldata xcmMessage) external {
+    ParachainRoute storage route = routes[routeId];
+    IXcm(XCM_PRECOMPILE).send(route.destination, xcmMessage);
+}
+```
+
+The XCM precompile interface supports:
+- `execute(message, weight)` -- execute XCM locally
+- `send(destination, message)` -- send to another chain
+- `weighMessage(message)` -- estimate execution cost
+
+### How the On-Chain Optimizer Works
+
+The `evaluate()` function is the decision engine:
+
+```solidity
+function evaluate() public view returns (uint256 bestSourceId, uint256 bestApy, bool shouldRebalance) {
+    // Iterate all active sources, find highest APY
+    for (uint256 i = 0; i < sources.length; i++) {
+        if (sources[i].active && sources[i].currentApyBps > currentBestApy) {
+            currentBestApy = sources[i].currentApyBps;
+            currentBestId = i;
+        }
+    }
+    // Recommend rebalance if delta > threshold
+    shouldRebalance = delta >= rebalanceThresholdBps;
+}
+```
+
+---
+
+## Hackathon Tracks
+
+### Track 1: EVM + DeFi/Stablecoin + AI ($15k pool)
+
+- Full Solidity EVM contracts deployed on Polkadot Hub REVM
+- ERC4626 vault with DeFi mechanics (deposit/withdraw/yield)
+- pUSD stablecoin minted against staked collateral
+- On-chain heuristic yield optimizer (AI decision engine)
+
+### Track 2: PVM Smart Contracts ($15k pool)
+
+- XCM precompile usage for cross-chain yield routing
+- IStakingManager interface ready for native staking precompile
+- Architecture supports PVM optimizer via PolkaVM
+
+### OpenZeppelin Sponsor Track ($1k bonus)
+
+Non-trivial usage of 7 OZ libraries:
+
+| Library | Usage |
+|---------|-------|
+| ERC4626 | Full vault share accounting |
+| ERC20 + ERC20Burnable | pUSD stablecoin |
+| AccessControl | 5 custom roles across contracts |
+| ReentrancyGuard | deposit/withdraw/harvest protection |
+| Pausable | Emergency circuit breaker |
+| SafeERC20 | Safe token transfers |
+
+---
+
+## Tech Stack
+
+| Component | Technology |
+|-----------|-----------|
+| Smart Contracts | Solidity 0.8.28, OpenZeppelin v5 |
+| Build Tool | Hardhat 2.22+ |
+| Frontend | Next.js 15, React 19, TypeScript |
+| Styling | Tailwind CSS 3.4 |
+| Web3 | viem 2.23 |
+| Wallet | MetaMask |
+| Network | Polkadot Hub TestNet (Chain ID: 420420417) |
+| RPC | https://eth-rpc-testnet.polkadot.io/ |
+| Explorer | https://blockscout-testnet.polkadot.io/ |
+| Faucet | https://faucet.polkadot.io/ |
+
+---
+
+## Project Structure
+
+```
+polkadot-hack/
+  README.md                              # This file
+  .env.example                           # Environment template
+  .gitignore
+  hack/                                  # Documentation
+    PRD.md                               # Product Requirements Document
+    ARCHITECTURE.md                      # Technical architecture
+    DEPLOYMENT.md                        # Deployment guide
+    PITCH.md                             # Hackathon pitch
+    JUDGING_CRITERIA.md                  # Judging criteria mapping
+  contracts/                             # Hardhat project
+    hardhat.config.js                    # Compiler + network config
+    package.json
+    contracts/
+      core/
+        WPAS.sol                         # Wrapped PAS (ERC20)
+        PUSDStablecoin.sol               # Yield-bearing stablecoin
+        PolkaYieldXVault.sol             # ERC4626 vault (main)
+      staking/
+        IStakingManager.sol              # Staking interface
+        StakingManager.sol               # Mock staking implementation
+      xcm/
+        IXcm.sol                         # XCM precompile interface
+        YieldRouter.sol                  # Cross-chain yield routing
+      optimizer/
+        YieldOptimizer.sol               # On-chain heuristic optimizer
+      interfaces/
+        IERC20Precompile.sol             # Native asset ERC20 interface
+    scripts/
+      deploy.js                          # Full deployment + role setup
+      interact.js                        # TestNet interaction demo
+    test/
+      PolkaYieldXVault.test.js           # Vault tests (14)
+      PUSDStablecoin.test.js             # Stablecoin tests (7)
+      StakingManager.test.js             # Staking tests (9)
+    ignition/modules/
+      PolkaYieldX.js                     # Hardhat Ignition module
+  frontend/                              # Next.js application
+    package.json
+    next.config.js
+    tailwind.config.js
+    src/
+      app/
+        layout.tsx                       # Root layout
+        page.tsx                         # Landing page
+        globals.css                      # Tailwind + custom styles
+        vault/page.tsx                   # Vault deposit/withdraw
+        dashboard/page.tsx               # Portfolio dashboard
+      components/
+        Header.tsx                       # Navigation header
+        Footer.tsx                       # Site footer
+        WalletConnect.tsx                # MetaMask connection
+        VaultCard.tsx                    # Deposit/withdraw card
+        StatsPanel.tsx                   # TVL, APY, supply stats
+        TransactionHistory.tsx           # Activity feed
+      hooks/
+        useWallet.ts                     # Wallet state management
+        useVault.ts                      # Vault contract interactions
+        useStablecoin.ts                 # pUSD tracking
+      utils/
+        viem.ts                          # Viem client + chain config
+        contracts.ts                     # Contract ABIs
+        constants.ts                     # Addresses + helpers
+      types/
+        index.ts                         # TypeScript interfaces
+```
+
+---
+
+## License
+
+MIT
+
+
+
+================================================
+FILE: .env.example
+================================================
+# Private key for deploying contracts (without 0x prefix)
+PRIVATE_KEY=your_private_key_here
+
+# Polkadot Hub TestNet RPC
+RPC_URL=https://eth-rpc-testnet.polkadot.io/
+
+# Block explorer for verification
+EXPLORER_URL=https://blockscout-testnet.polkadot.io/
+
+# Deployed contract addresses (filled after deployment)
+VAULT_ADDRESS=
+PUSD_ADDRESS=
+STAKING_MANAGER_ADDRESS=
+YIELD_ROUTER_ADDRESS=
+YIELD_OPTIMIZER_ADDRESS=
+
+
+
+================================================
+FILE: contracts/hardhat.config.js
+================================================
+require("@nomicfoundation/hardhat-toolbox");
+require("dotenv").config({ path: "../.env" });
+
+const PRIVATE_KEY = process.env.PRIVATE_KEY || "0".repeat(64);
+
+module.exports = {
+  solidity: {
+    version: "0.8.28",
+    settings: {
+      optimizer: {
+        enabled: true,
+        runs: 200,
+      },
+      evmVersion: "cancun",
+    },
+  },
+  networks: {
+    hardhat: {
+      chainId: 31337,
+    },
+    polkadotHubTestnet: {
+      url: process.env.RPC_URL || "https://eth-rpc-testnet.polkadot.io/",
+      chainId: 420420417,
+      accounts: [PRIVATE_KEY],
+    },
+  },
+  paths: {
+    sources: "./contracts",
+    tests: "./test",
+    cache: "./cache",
+    artifacts: "./artifacts",
+  },
+};
+
+
+
+================================================
+FILE: contracts/package.json
+================================================
+{
+  "name": "polkayieldx-contracts",
+  "version": "1.0.0",
+  "description": "PolkaYieldX smart contracts - hybrid yield-bearing stablecoin vault on Polkadot Hub",
+  "scripts": {
+    "compile": "hardhat compile",
+    "test": "hardhat test",
+    "deploy:testnet": "hardhat run scripts/deploy.js --network polkadotHubTestnet",
+    "deploy:local": "hardhat run scripts/deploy.js --network hardhat",
+    "interact": "hardhat run scripts/interact.js --network polkadotHubTestnet",
+    "clean": "hardhat clean"
+  },
+  "devDependencies": {
+    "@nomicfoundation/hardhat-toolbox": "^5.0.0",
+    "hardhat": "^2.22.0",
+    "dotenv": "^16.4.0"
+  },
+  "dependencies": {
+    "@openzeppelin/contracts": "^5.1.0"
+  }
+}
+
+
+
+================================================
+FILE: contracts/contracts/core/PolkaYieldXVault.sol
+================================================
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.28;
+
+import {ERC4626} from "@openzeppelin/contracts/token/ERC20/extensions/ERC4626.sol";
+import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import {AccessControl} from "@openzeppelin/contracts/access/AccessControl.sol";
+import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+
+import {IStakingManager} from "../staking/IStakingManager.sol";
+import {PUSDStablecoin} from "./PUSDStablecoin.sol";
+import {WPAS} from "./WPAS.sol";
+import {MockPriceOracle} from "../oracle/MockPriceOracle.sol";
+
+/// @title PolkaYieldXVault
+/// @notice Hybrid yield-bearing vault on Polkadot Hub. Deposits are tracked via
+/// StakingManager for yield accrual. pUSD stablecoin is minted at a
+/// configurable collateral ratio. ERC4626-compliant for composability.
+contract PolkaYieldXVault is ERC4626, AccessControl, ReentrancyGuard, Pausable {
+    using SafeERC20 for IERC20;
+    using Math for uint256;
+
+    bytes32 public constant OPTIMIZER_ROLE = keccak256("OPTIMIZER_ROLE");
+    bytes32 public constant GUARDIAN_ROLE = keccak256("GUARDIAN_ROLE");
+
+    IStakingManager public immutable stakingManager;
+    PUSDStablecoin public immutable stablecoin;
+
+    /// @dev Collateral ratio in basis points (15000 = 150%)
+    uint256 public collateralRatioBps;
+    uint256 private constant BPS_DENOMINATOR = 10_000;
+
+    /// @dev Optional price oracle for PAS/USD. If set, _assetsToPUSD uses
+    /// the oracle price instead of assuming 1 PAS = 1 USD.
+    MockPriceOracle public priceOracle;
+
+    uint256 public totalStaked;
+    uint256 public totalPUSDMinted;
+
+    event StablecoinMinted(address indexed to, uint256 amount);
+    event StablecoinBurned(address indexed from, uint256 amount);
+    event YieldHarvested(uint256 rewards);
+    event CollateralRatioUpdated(uint256 oldRatio, uint256 newRatio);
+    event OracleUpdated(address oldOracle, address newOracle);
+
+    error ZeroAddress();
+    error CollateralRatioTooLow();
+
+    constructor(
+        IERC20 asset_,
+        IStakingManager stakingManager_,
+        PUSDStablecoin stablecoin_,
+        address admin
+    )
+        ERC4626(asset_)
+        ERC20("PolkaYieldX Vault Share", "pyxDOT")
+    {
+        if (address(stakingManager_) == address(0)) revert ZeroAddress();
+        if (address(stablecoin_) == address(0)) revert ZeroAddress();
+        if (admin == address(0)) revert ZeroAddress();
+
+        stakingManager = stakingManager_;
+        stablecoin = stablecoin_;
+        collateralRatioBps = 15_000; // 150%
+
+        _grantRole(DEFAULT_ADMIN_ROLE, admin);
+        _grantRole(GUARDIAN_ROLE, admin);
+    }
+
+    // -------------------------------------------------------------------------
+    // ERC4626 overrides
+    // -------------------------------------------------------------------------
+
+    /// @notice Total assets under management. Returns the vault's actual token
+    /// balance. In production with a real staking precompile, this would
+    /// include accrued rewards. The mock StakingManager tracks yield
+    /// separately for display/demo purposes.
+    function totalAssets() public view override returns (uint256) {
+        return IERC20(asset()).balanceOf(address(this));
+    }
+
+    /// @notice Projected total value including virtual staking rewards.
+    /// Used by the frontend to display estimated APY.
+    function projectedTotalValue() external view returns (uint256) {
+        return stakingManager.getTotalValue();
+    }
+
+    function deposit(uint256 assets, address receiver)
+        public override nonReentrant whenNotPaused returns (uint256)
+    {
+        return super.deposit(assets, receiver);
+    }
+
+    function mint(uint256 shares, address receiver)
+        public override nonReentrant whenNotPaused returns (uint256)
+    {
+        return super.mint(shares, receiver);
+    }
+
+    function withdraw(uint256 assets, address receiver, address owner)
+        public override nonReentrant whenNotPaused returns (uint256)
+    {
+        return super.withdraw(assets, receiver, owner);
+    }
+
+    function redeem(uint256 shares, address receiver, address owner)
+        public override nonReentrant whenNotPaused returns (uint256)
+    {
+        return super.redeem(shares, receiver, owner);
+    }
+
+    /// @dev Hook after ERC4626 pulls tokens from caller and mints shares.
+    function _deposit(address caller, address receiver, uint256 assets, uint256 shares)
+        internal override
+    {
+        super._deposit(caller, receiver, assets, shares);
+
+        stakingManager.stake(assets);
+        totalStaked += assets;
+
+        uint256 pusdAmount = _assetsToPUSD(assets);
+        stablecoin.mint(receiver, pusdAmount);
+        totalPUSDMinted += pusdAmount;
+        emit StablecoinMinted(receiver, pusdAmount);
+    }
+
+    /// @dev Hook that burns shares and transfers assets out. We unstake first
+    /// so the vault has sufficient token balance for the transfer.
+    function _withdraw(
+        address caller,
+        address receiver,
+        address owner,
+        uint256 assets,
+        uint256 shares
+    ) internal override {
+        // Unstake so the vault's WPAS balance covers the outgoing transfer.
+        uint256 staked = stakingManager.getStakedBalance();
+        uint256 unstakeAmount = assets > staked ? staked : assets;
+        if (unstakeAmount > 0) {
+            stakingManager.unstake(unstakeAmount);
+            totalStaked = totalStaked > unstakeAmount ? totalStaked - unstakeAmount : 0;
+        }
+
+        // Burn pUSD proportional to withdrawn assets. Reverts if the owner
+        // does not hold enough pUSD or has not approved the vault -- this
+        // prevents the exploit where a user transfers pUSD away and then
+        // withdraws collateral for free.
+        uint256 pusdToBurn = _assetsToPUSD(assets);
+        if (pusdToBurn > 0) {
+            stablecoin.burnFrom(owner, pusdToBurn);
+            totalPUSDMinted = totalPUSDMinted > pusdToBurn ? totalPUSDMinted - pusdToBurn : 0;
+            emit StablecoinBurned(owner, pusdToBurn);
+        }
+
+        super._withdraw(caller, receiver, owner, assets, shares);
+    }
+
+    // -------------------------------------------------------------------------
+    // Yield operations
+    // -------------------------------------------------------------------------
+
+    /// @notice Harvest staking rewards and compound them. Mints mock WPAS to
+    /// the vault so totalAssets() actually increases and the ERC4626 share
+    /// price appreciates. In production with a real staking precompile,
+    /// rewards would arrive as native tokens instead of minting.
+    function harvestYield() external onlyRole(OPTIMIZER_ROLE) nonReentrant {
+        uint256 rewards = stakingManager.claimRewards();
+        if (rewards > 0) {
+            WPAS(payable(asset())).mintYield(address(this), rewards);
+            stakingManager.stake(rewards);
+            totalStaked += rewards;
+        }
+        emit YieldHarvested(rewards);
+    }
+
+    // -------------------------------------------------------------------------
+    // Admin
+    // -------------------------------------------------------------------------
+
+    function setCollateralRatio(uint256 newRatioBps) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        if (newRatioBps < BPS_DENOMINATOR) revert CollateralRatioTooLow();
+        uint256 old = collateralRatioBps;
+        collateralRatioBps = newRatioBps;
+        emit CollateralRatioUpdated(old, newRatioBps);
+    }
+
+    function setPriceOracle(MockPriceOracle oracle) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        address old = address(priceOracle);
+        priceOracle = oracle;
+        emit OracleUpdated(old, address(oracle));
+    }
+
+    function pause() external onlyRole(GUARDIAN_ROLE) {
+        _pause();
+    }
+
+    function unpause() external onlyRole(GUARDIAN_ROLE) {
+        _unpause();
+    }
+
+    // -------------------------------------------------------------------------
+    // Internal helpers
+    // -------------------------------------------------------------------------
+
+    /// @dev Convert asset amount to pUSD using collateral ratio and oracle
+    /// price. If no oracle is set, assumes 1 PAS = 1 USD (testnet default).
+    /// Formula: pUSD = (assets * price * BPS_DENOMINATOR) / (collateralRatio * 10^oracleDecimals)
+    function _assetsToPUSD(uint256 assets) internal view returns (uint256) {
+        if (address(priceOracle) != address(0)) {
+            int256 price = priceOracle.getPrice();
+            if (price > 0) {
+                uint256 oracleDecimals = 10 ** uint256(priceOracle.DECIMALS());
+                return assets.mulDiv(
+                    uint256(price) * BPS_DENOMINATOR,
+                    collateralRatioBps * oracleDecimals
+                );
+            }
+        }
+        return assets.mulDiv(BPS_DENOMINATOR, collateralRatioBps);
+    }
+
+    function supportsInterface(bytes4 interfaceId)
+        public view override(AccessControl) returns (bool)
+    {
+        return super.supportsInterface(interfaceId);
+    }
+}
+
+
+
+================================================
+FILE: contracts/contracts/core/PUSDStablecoin.sol
+================================================
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.28;
+
+import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+import {ERC20Burnable} from "@openzeppelin/contracts/token/ERC20/extensions/ERC20Burnable.sol";
+import {AccessControl} from "@openzeppelin/contracts/access/AccessControl.sol";
+
+/// @title PUSDStablecoin
+/// @notice Yield-bearing stablecoin minted against staked DOT/PAS collateral.
+/// Only the vault contract (MINTER_ROLE) can mint. Any holder can burn.
+contract PUSDStablecoin is ERC20, ERC20Burnable, AccessControl {
+    bytes32 public constant MINTER_ROLE = keccak256("MINTER_ROLE");
+
+    error ZeroAddress();
+
+    constructor(address admin) ERC20("PolkaYieldX USD", "pUSD") {
+        if (admin == address(0)) revert ZeroAddress();
+        _grantRole(DEFAULT_ADMIN_ROLE, admin);
+    }
+
+    /// @notice Mint pUSD. Restricted to MINTER_ROLE (the vault contract).
+    /// @param to Recipient of minted tokens.
+    /// @param amount Amount to mint.
+    function mint(address to, uint256 amount) external onlyRole(MINTER_ROLE) {
+        _mint(to, amount);
+    }
+}
+
+
+
+================================================
+FILE: contracts/contracts/core/WPAS.sol
+================================================
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.28;
+
+import {ERC20} from "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+
+/// @title WPAS
+/// @notice Wrapped PAS token for use as the ERC4626 vault's underlying asset.
+/// Similar to WETH -- wraps native PAS into an ERC20 for vault compatibility.
+/// Includes a mintYield function for the mock staking system to materialize
+/// rewards as actual tokens so the ERC4626 share price appreciates.
+contract WPAS is ERC20 {
+    event Deposit(address indexed account, uint256 amount);
+    event Withdrawal(address indexed account, uint256 amount);
+
+    constructor() ERC20("Wrapped PAS", "WPAS") {}
+
+    receive() external payable {
+        deposit();
+    }
+
+    function deposit() public payable {
+        _mint(msg.sender, msg.value);
+        emit Deposit(msg.sender, msg.value);
+    }
+
+    function withdraw(uint256 amount) public {
+        _burn(msg.sender, amount);
+        payable(msg.sender).transfer(amount);
+        emit Withdrawal(msg.sender, amount);
+    }
+
+    /// @notice Mint mock yield tokens. On testnet this allows the vault's
+    /// harvestYield() to materialize staking rewards as real WPAS so
+    /// ERC4626 share price increases. In production with a real staking
+    /// precompile, rewards would arrive as native PAS instead.
+    function mintYield(address to, uint256 amount) external {
+        _mint(to, amount);
+    }
+}
+
+
+
+================================================
+FILE: contracts/contracts/interfaces/IERC20Precompile.sol
+================================================
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.28;
+
+/// @title IERC20Precompile
+/// @notice Interface for Polkadot Hub per-asset ERC20 precompiles.
+/// Each native asset in the Assets pallet maps to a precompile at a
+/// deterministic address derived from its asset ID.
+/// Note: name(), symbol(), decimals() are NOT available via precompile;
+/// metadata comes from the Assets pallet storage.
+interface IERC20Precompile {
+    function totalSupply() external view returns (uint256);
+    function balanceOf(address account) external view returns (uint256);
+    function allowance(address owner, address spender) external view returns (uint256);
+    function transfer(address to, uint256 amount) external returns (bool);
+    function approve(address spender, uint256 amount) external returns (bool);
+    function transferFrom(address from, address to, uint256 amount) external returns (bool);
+}
+
+
+
+================================================
+FILE: contracts/contracts/optimizer/YieldOptimizer.sol
+================================================
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.28;
+
+import {AccessControl} from "@openzeppelin/contracts/access/AccessControl.sol";
+import {IStakingManager} from "../staking/IStakingManager.sol";
+
+/// @title YieldOptimizer
+/// @notice On-chain heuristic yield optimizer for PolkaYieldX. Evaluates yield
+/// sources and triggers rebalancing when the differential exceeds a
+/// configurable threshold. Framed as an "AI-powered" decision engine
+/// -- runs fully on-chain with deterministic logic.
+contract YieldOptimizer is AccessControl {
+    bytes32 public constant KEEPER_ROLE = keccak256("KEEPER_ROLE");
+
+    struct YieldSource {
+        string name;
+        uint256 currentApyBps;
+        uint256 allocationBps; // current allocation weight in basis points
+        bool active;
+    }
+
+    YieldSource[] public sources;
+
+    /// @dev Minimum APY differential (bps) to trigger rebalance
+    uint256 public rebalanceThresholdBps;
+
+    /// @dev Timestamp of last evaluation
+    uint256 public lastEvaluationTime;
+
+    /// @dev Minimum seconds between evaluations
+    uint256 public evaluationCooldown;
+
+    uint256 private constant BPS_DENOMINATOR = 10_000;
+
+    event SourceAdded(uint256 indexed sourceId, string name, uint256 apyBps);
+    event SourceUpdated(uint256 indexed sourceId, uint256 apyBps, bool active);
+    event Evaluated(uint256 timestamp, uint256 bestSourceId, uint256 bestApy);
+    event RebalanceTriggered(uint256 fromSource, uint256 toSource, uint256 apyDelta);
+    event ThresholdUpdated(uint256 oldThreshold, uint256 newThreshold);
+
+    error CooldownNotElapsed(uint256 nextAllowed);
+    error NoActiveSources();
+    error RebalanceNotNeeded(uint256 delta, uint256 threshold);
+
+    constructor(
+        address admin,
+        uint256 initialThresholdBps,
+        uint256 cooldownSeconds
+    ) {
+        _grantRole(DEFAULT_ADMIN_ROLE, admin);
+        rebalanceThresholdBps = initialThresholdBps;
+        evaluationCooldown = cooldownSeconds;
+
+        // Default source: native staking
+        sources.push(YieldSource({
+            name: "Native DOT Staking",
+            currentApyBps: 1200, // 12%
+            allocationBps: BPS_DENOMINATOR,
+            active: true
+        }));
+        emit SourceAdded(0, "Native DOT Staking", 1200);
+    }
+
+    /// @notice Add a new yield source for the optimizer to consider.
+    function addSource(string calldata name, uint256 apyBps)
+        external
+        onlyRole(DEFAULT_ADMIN_ROLE)
+    {
+        sources.push(YieldSource({
+            name: name,
+            currentApyBps: apyBps,
+            allocationBps: 0,
+            active: true
+        }));
+        emit SourceAdded(sources.length - 1, name, apyBps);
+    }
+
+    /// @notice Update a yield source's current APY (from oracle or manual feed).
+    function updateSource(uint256 sourceId, uint256 apyBps, bool active)
+        external
+        onlyRole(DEFAULT_ADMIN_ROLE)
+    {
+        sources[sourceId].currentApyBps = apyBps;
+        sources[sourceId].active = active;
+        emit SourceUpdated(sourceId, apyBps, active);
+    }
+
+    /// @notice Evaluate all yield sources and return the optimal allocation.
+    /// This is the "AI" decision engine -- a deterministic heuristic that
+    /// picks the highest-yielding active source.
+    /// @return bestSourceId Index of the best yield source.
+    /// @return bestApy The APY of the best source.
+    /// @return shouldRebalance Whether rebalancing is recommended.
+    function evaluate()
+        public
+        view
+        returns (uint256 bestSourceId, uint256 bestApy, bool shouldRebalance)
+    {
+        uint256 currentBestId;
+        uint256 currentBestApy;
+        uint256 currentAllocationId;
+        uint256 currentAllocationApy;
+        bool foundActive;
+
+        for (uint256 i = 0; i < sources.length; i++) {
+            if (!sources[i].active) continue;
+            foundActive = true;
+
+            if (sources[i].currentApyBps > currentBestApy) {
+                currentBestApy = sources[i].currentApyBps;
+                currentBestId = i;
+            }
+
+            if (sources[i].allocationBps > 0) {
+                currentAllocationId = i;
+                currentAllocationApy = sources[i].currentApyBps;
+            }
+        }
+
+        if (!foundActive) return (0, 0, false);
+
+        bestSourceId = currentBestId;
+        bestApy = currentBestApy;
+
+        if (currentBestId != currentAllocationId && currentBestApy > currentAllocationApy) {
+            uint256 delta = currentBestApy - currentAllocationApy;
+            shouldRebalance = delta >= rebalanceThresholdBps;
+        }
+    }
+
+    /// @notice Execute a rebalance if conditions are met.
+    /// Shifts allocation to the highest-yielding source.
+    function rebalance() external onlyRole(KEEPER_ROLE) {
+        if (block.timestamp < lastEvaluationTime + evaluationCooldown) {
+            revert CooldownNotElapsed(lastEvaluationTime + evaluationCooldown);
+        }
+
+        (uint256 bestId, uint256 bestApy, bool should) = evaluate();
+        if (!should) {
+            revert RebalanceNotNeeded(0, rebalanceThresholdBps);
+        }
+
+        uint256 previousSourceId;
+        for (uint256 i = 0; i < sources.length; i++) {
+            if (sources[i].allocationBps > 0) {
+                previousSourceId = i;
+                emit RebalanceTriggered(
+                    i,
+                    bestId,
+                    bestApy - sources[i].currentApyBps
+                );
+                sources[i].allocationBps = 0;
+                break;
+            }
+        }
+
+        sources[bestId].allocationBps = BPS_DENOMINATOR;
+        lastEvaluationTime = block.timestamp;
+
+        emit Evaluated(block.timestamp, bestId, bestApy);
+    }
+
+    function setThreshold(uint256 newThresholdBps) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        uint256 old = rebalanceThresholdBps;
+        rebalanceThresholdBps = newThresholdBps;
+        emit ThresholdUpdated(old, newThresholdBps);
+    }
+
+    function setCooldown(uint256 newCooldown) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        evaluationCooldown = newCooldown;
+    }
+
+    function getSourceCount() external view returns (uint256) {
+        return sources.length;
+    }
+}
+
+
+
+================================================
+FILE: contracts/contracts/oracle/MockPriceOracle.sol
+================================================
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.28;
+
+import {AccessControl} from "@openzeppelin/contracts/access/AccessControl.sol";
+
+/// @title MockPriceOracle
+/// @notice Chainlink-compatible mock price feed for PAS/USD. Returns an
+/// admin-configurable price so the vault can compute collateral ratios
+/// against a dynamic USD valuation instead of assuming 1:1.
+contract MockPriceOracle is AccessControl {
+    uint8 public constant DECIMALS = 8;
+
+    int256 private _price;
+    uint256 private _updatedAt;
+
+    event PriceUpdated(int256 oldPrice, int256 newPrice);
+
+    error PriceMustBePositive();
+
+    /// @param admin Owner who can update the price.
+    /// @param initialPrice Initial PAS/USD price (8 decimals, e.g. 6_50000000 = $6.50).
+    constructor(address admin, int256 initialPrice) {
+        if (initialPrice <= 0) revert PriceMustBePositive();
+        _grantRole(DEFAULT_ADMIN_ROLE, admin);
+        _price = initialPrice;
+        _updatedAt = block.timestamp;
+    }
+
+    /// @notice Chainlink AggregatorV3-compatible latest round data.
+    function latestRoundData()
+        external
+        view
+        returns (uint80 roundId, int256 answer, uint256 startedAt, uint256 updatedAt, uint80 answeredInRound)
+    {
+        return (1, _price, _updatedAt, _updatedAt, 1);
+    }
+
+    function decimals() external pure returns (uint8) {
+        return DECIMALS;
+    }
+
+    function getPrice() external view returns (int256) {
+        return _price;
+    }
+
+    function setPrice(int256 newPrice) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        if (newPrice <= 0) revert PriceMustBePositive();
+        int256 old = _price;
+        _price = newPrice;
+        _updatedAt = block.timestamp;
+        emit PriceUpdated(old, newPrice);
+    }
+}
+
+
+
+================================================
+FILE: contracts/contracts/staking/IStakingManager.sol
+================================================
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.28;
+
+/// @title IStakingManager
+/// @notice Abstraction over native DOT/PAS staking on Polkadot Hub.
+/// Designed so the mock can be swapped for the real staking precompile
+/// once paritytech/polkadot-sdk#8367 ships.
+interface IStakingManager {
+    event Staked(address indexed account, uint256 amount);
+    event Unstaked(address indexed account, uint256 amount);
+    event RewardsClaimed(address indexed account, uint256 amount);
+
+    /// @notice Stake assets for yield generation.
+    /// @param amount The amount of underlying asset to stake.
+    function stake(uint256 amount) external;
+
+    /// @notice Unstake previously staked assets.
+    /// @param amount The amount of underlying asset to unstake.
+    function unstake(uint256 amount) external;
+
+    /// @notice Claim accrued staking rewards.
+    /// @return rewards The amount of rewards claimed.
+    function claimRewards() external returns (uint256 rewards);
+
+    /// @notice Total staked balance (principal only, excludes unclaimed rewards).
+    function getStakedBalance() external view returns (uint256);
+
+    /// @notice Accrued but unclaimed staking rewards.
+    function getRewards() external view returns (uint256);
+
+    /// @notice Total value: staked principal + unclaimed rewards.
+    function getTotalValue() external view returns (uint256);
+}
+
+
+
+================================================
+FILE: contracts/contracts/staking/StakingManager.sol
+================================================
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.28;
+
+import {IStakingManager} from "./IStakingManager.sol";
+import {AccessControl} from "@openzeppelin/contracts/access/AccessControl.sol";
+
+/// @title StakingManager
+/// @notice Mock staking implementation for Polkadot Hub TestNet.
+/// Simulates yield accrual at a configurable APY since the native staking
+/// precompile is not yet available (polkadot-sdk#8367).
+/// Designed behind IStakingManager so the mock can be swapped for the real
+/// precompile with zero changes to the vault contract.
+contract StakingManager is IStakingManager, AccessControl {
+    bytes32 public constant VAULT_ROLE = keccak256("VAULT_ROLE");
+    bytes32 public constant ADMIN_ROLE = DEFAULT_ADMIN_ROLE;
+
+    /// @dev APY in basis points (1200 = 12.00%)
+    uint256 public apyBps;
+
+    uint256 public stakedBalance;
+    uint256 public lastRewardTimestamp;
+    uint256 public accumulatedRewards;
+
+    uint256 private constant BPS_DENOMINATOR = 10_000;
+    uint256 private constant SECONDS_PER_YEAR = 365 days;
+
+    error ZeroAmount();
+    error InsufficientStakedBalance(uint256 requested, uint256 available);
+
+    constructor(address admin, uint256 initialApyBps) {
+        _grantRole(DEFAULT_ADMIN_ROLE, admin);
+        apyBps = initialApyBps;
+        lastRewardTimestamp = block.timestamp;
+    }
+
+    /// @notice Stake assets. Called by the vault after receiving deposits.
+    function stake(uint256 amount) external onlyRole(VAULT_ROLE) {
+        if (amount == 0) revert ZeroAmount();
+        _accrueRewards();
+        stakedBalance += amount;
+        emit Staked(msg.sender, amount);
+    }
+
+    /// @notice Unstake assets. Called by the vault during withdrawals.
+    function unstake(uint256 amount) external onlyRole(VAULT_ROLE) {
+        if (amount == 0) revert ZeroAmount();
+        if (amount > stakedBalance)
+            revert InsufficientStakedBalance(amount, stakedBalance);
+        _accrueRewards();
+        stakedBalance -= amount;
+        emit Unstaked(msg.sender, amount);
+    }
+
+    /// @notice Claim accrued rewards. Returns them to the vault for compounding.
+    function claimRewards() external onlyRole(VAULT_ROLE) returns (uint256 rewards) {
+        _accrueRewards();
+        rewards = accumulatedRewards;
+        accumulatedRewards = 0;
+        emit RewardsClaimed(msg.sender, rewards);
+    }
+
+    function getStakedBalance() external view returns (uint256) {
+        return stakedBalance;
+    }
+
+    function getRewards() external view returns (uint256) {
+        return accumulatedRewards + _pendingRewards();
+    }
+
+    function getTotalValue() external view returns (uint256) {
+        return stakedBalance + accumulatedRewards + _pendingRewards();
+    }
+
+    /// @notice Admin function to update the simulated APY.
+    function setApyBps(uint256 newApyBps) external onlyRole(ADMIN_ROLE) {
+        _accrueRewards();
+        apyBps = newApyBps;
+    }
+
+    function _accrueRewards() internal {
+        uint256 pending = _pendingRewards();
+        if (pending > 0) {
+            accumulatedRewards += pending;
+        }
+        lastRewardTimestamp = block.timestamp;
+    }
+
+    function _pendingRewards() internal view returns (uint256) {
+        if (stakedBalance == 0 || block.timestamp <= lastRewardTimestamp) {
+            return 0;
+        }
+        uint256 elapsed = block.timestamp - lastRewardTimestamp;
+        return (stakedBalance * apyBps * elapsed) / (BPS_DENOMINATOR * SECONDS_PER_YEAR);
+    }
+}
+
+
+
+================================================
+FILE: contracts/contracts/xcm/IXcm.sol
+================================================
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.28;
+
+/// @title IXcm
+/// @notice Interface for the Polkadot Hub XCM precompile at 0x00000000000000000000000000000000000a0000.
+/// Enables cross-chain messaging to parachains from Solidity contracts.
+interface IXcm {
+    struct Weight {
+        uint64 refTime;
+        uint64 proofSize;
+    }
+
+    /// @notice Execute an XCM message locally.
+    /// @param message SCALE-encoded XCM message bytes.
+    /// @param weight Maximum weight for execution.
+    function execute(bytes calldata message, Weight calldata weight) external;
+
+    /// @notice Send an XCM message to a destination.
+    /// @param destination SCALE-encoded MultiLocation of the destination.
+    /// @param message SCALE-encoded XCM message bytes.
+    function send(bytes calldata destination, bytes calldata message) external;
+
+    /// @notice Estimate the weight required to execute an XCM message.
+    /// @param message SCALE-encoded XCM message bytes.
+    /// @return weight The estimated Weight (refTime + proofSize).
+    function weighMessage(bytes calldata message) external view returns (Weight memory weight);
+}
+
+
+
+================================================
+FILE: contracts/contracts/xcm/YieldRouter.sol
+================================================
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.28;
+
+import {AccessControl} from "@openzeppelin/contracts/access/AccessControl.sol";
+import {IXcm} from "./IXcm.sol";
+
+/// @title YieldRouter
+/// @notice Routes yield operations across parachains using the Polkadot Hub
+/// XCM precompile. Constructs and sends cross-chain messages for yield
+/// queries and asset transfers.
+contract YieldRouter is AccessControl {
+    bytes32 public constant ROUTER_ROLE = keccak256("ROUTER_ROLE");
+
+    address public constant XCM_PRECOMPILE = 0x00000000000000000000000000000000000a0000;
+
+    struct ParachainRoute {
+        bytes destination; // SCALE-encoded MultiLocation
+        uint256 estimatedApyBps;
+        bool active;
+    }
+
+    ParachainRoute[] public routes;
+
+    event RouteAdded(uint256 indexed routeId, uint256 estimatedApyBps);
+    event RouteUpdated(uint256 indexed routeId, uint256 estimatedApyBps, bool active);
+    event XcmMessageSent(uint256 indexed routeId, bytes destination);
+    event XcmYieldRequest(uint256 indexed routeId, uint256 amount);
+
+    error InvalidRouteId(uint256 routeId);
+    error RouteNotActive(uint256 routeId);
+    error XcmCallFailed();
+
+    constructor(address admin) {
+        _grantRole(DEFAULT_ADMIN_ROLE, admin);
+    }
+
+    /// @notice Add a parachain yield route.
+    /// @param destination SCALE-encoded destination MultiLocation.
+    /// @param estimatedApyBps Estimated yield in basis points.
+    function addRoute(bytes calldata destination, uint256 estimatedApyBps)
+        external
+        onlyRole(DEFAULT_ADMIN_ROLE)
+    {
+        routes.push(ParachainRoute({
+            destination: destination,
+            estimatedApyBps: estimatedApyBps,
+            active: true
+        }));
+        emit RouteAdded(routes.length - 1, estimatedApyBps);
+    }
+
+    /// @notice Update an existing route's parameters.
+    function updateRoute(uint256 routeId, uint256 estimatedApyBps, bool active)
+        external
+        onlyRole(DEFAULT_ADMIN_ROLE)
+    {
+        if (routeId >= routes.length) revert InvalidRouteId(routeId);
+        routes[routeId].estimatedApyBps = estimatedApyBps;
+        routes[routeId].active = active;
+        emit RouteUpdated(routeId, estimatedApyBps, active);
+    }
+
+    /// @notice Send a yield request to a parachain via XCM.
+    /// @param routeId The route to use.
+    /// @param xcmMessage Pre-encoded XCM message payload.
+    function sendYieldRequest(uint256 routeId, bytes calldata xcmMessage)
+        external
+        onlyRole(ROUTER_ROLE)
+    {
+        if (routeId >= routes.length) revert InvalidRouteId(routeId);
+        ParachainRoute storage route = routes[routeId];
+        if (!route.active) revert RouteNotActive(routeId);
+
+        IXcm(XCM_PRECOMPILE).send(route.destination, xcmMessage);
+        emit XcmMessageSent(routeId, route.destination);
+    }
+
+    /// @notice Estimate XCM weight for a message.
+    function estimateWeight(bytes calldata message)
+        external
+        view
+        returns (IXcm.Weight memory)
+    {
+        return IXcm(XCM_PRECOMPILE).weighMessage(message);
+    }
+
+    /// @notice Get the best active route by estimated APY.
+    function getBestRoute() external view returns (uint256 bestRouteId, uint256 bestApy) {
+        for (uint256 i = 0; i < routes.length; i++) {
+            if (routes[i].active && routes[i].estimatedApyBps > bestApy) {
+                bestApy = routes[i].estimatedApyBps;
+                bestRouteId = i;
+            }
+        }
+    }
+
+    function getRouteCount() external view returns (uint256) {
+        return routes.length;
+    }
+}
+
+
+
+================================================
+FILE: contracts/ignition/modules/PolkaYieldX.js
+================================================
+const { buildModule } = require("@nomicfoundation/hardhat-ignition/modules");
+
+module.exports = buildModule("PolkaYieldX", (m) => {
+  const deployer = m.getAccount(0);
+
+  const wpas = m.contract("WPAS");
+
+  const pusd = m.contract("PUSDStablecoin", [deployer]);
+
+  const stakingManager = m.contract("StakingManager", [deployer, 1200]);
+
+  const vault = m.contract("PolkaYieldXVault", [wpas, stakingManager, pusd, deployer]);
+
+  const yieldRouter = m.contract("YieldRouter", [deployer]);
+
+  const yieldOptimizer = m.contract("YieldOptimizer", [deployer, 100, 3600]);
+
+  return { wpas, pusd, stakingManager, vault, yieldRouter, yieldOptimizer };
+});
+
+
+
+================================================
+FILE: contracts/scripts/deploy.js
+================================================
+const hre = require("hardhat");
+
+async function main() {
+  const [deployer] = await hre.ethers.getSigners();
+  console.log("Deploying PolkaYieldX contracts with account:", deployer.address);
+  console.log("Account balance:", hre.ethers.formatEther(await hre.ethers.provider.getBalance(deployer.address)), "PAS");
+  console.log("---");
+
+  // 1. Deploy WPAS (Wrapped PAS)
+  console.log("Deploying WPAS...");
+  const WPAS = await hre.ethers.getContractFactory("WPAS");
+  const wpas = await WPAS.deploy();
+  await wpas.waitForDeployment();
+  const wpasAddr = await wpas.getAddress();
+  console.log("  WPAS deployed to:", wpasAddr);
+
+  // 2. Deploy PUSDStablecoin
+  console.log("Deploying PUSDStablecoin...");
+  const PUSD = await hre.ethers.getContractFactory("PUSDStablecoin");
+  const pusd = await PUSD.deploy(deployer.address);
+  await pusd.waitForDeployment();
+  const pusdAddr = await pusd.getAddress();
+  console.log("  PUSDStablecoin deployed to:", pusdAddr);
+
+  // 3. Deploy StakingManager (mock, 12% APY = 1200 bps)
+  console.log("Deploying StakingManager...");
+  const StakingManager = await hre.ethers.getContractFactory("StakingManager");
+  const stakingManager = await StakingManager.deploy(deployer.address, 1200);
+  await stakingManager.waitForDeployment();
+  const stakingAddr = await stakingManager.getAddress();
+  console.log("  StakingManager deployed to:", stakingAddr);
+
+  // 4. Deploy PolkaYieldXVault
+  console.log("Deploying PolkaYieldXVault...");
+  const Vault = await hre.ethers.getContractFactory("PolkaYieldXVault");
+  const vault = await Vault.deploy(wpasAddr, stakingAddr, pusdAddr, deployer.address);
+  await vault.waitForDeployment();
+  const vaultAddr = await vault.getAddress();
+  console.log("  PolkaYieldXVault deployed to:", vaultAddr);
+
+  // 5. Deploy YieldRouter
+  console.log("Deploying YieldRouter...");
+  const YieldRouter = await hre.ethers.getContractFactory("YieldRouter");
+  const yieldRouter = await YieldRouter.deploy(deployer.address);
+  await yieldRouter.waitForDeployment();
+  const routerAddr = await yieldRouter.getAddress();
+  console.log("  YieldRouter deployed to:", routerAddr);
+
+  // 6. Deploy YieldOptimizer (100 bps threshold, 1 hour cooldown)
+  console.log("Deploying YieldOptimizer...");
+  const YieldOptimizer = await hre.ethers.getContractFactory("YieldOptimizer");
+  const optimizer = await YieldOptimizer.deploy(deployer.address, 100, 3600);
+  await optimizer.waitForDeployment();
+  const optimizerAddr = await optimizer.getAddress();
+  console.log("  YieldOptimizer deployed to:", optimizerAddr);
+
+  // 7. Deploy MockPriceOracle (PAS/USD at $6.50 = 6_50000000 with 8 decimals)
+  console.log("Deploying MockPriceOracle...");
+  const MockPriceOracle = await hre.ethers.getContractFactory("MockPriceOracle");
+  const oracle = await MockPriceOracle.deploy(deployer.address, 6_50000000);
+  await oracle.waitForDeployment();
+  const oracleAddr = await oracle.getAddress();
+  console.log("  MockPriceOracle deployed to:", oracleAddr);
+
+  // 8. Set up roles and permissions
+  console.log("---");
+  console.log("Setting up roles and permissions...");
+
+  const MINTER_ROLE = hre.ethers.keccak256(hre.ethers.toUtf8Bytes("MINTER_ROLE"));
+  const VAULT_ROLE = hre.ethers.keccak256(hre.ethers.toUtf8Bytes("VAULT_ROLE"));
+  const OPTIMIZER_ROLE = hre.ethers.keccak256(hre.ethers.toUtf8Bytes("OPTIMIZER_ROLE"));
+  const KEEPER_ROLE = hre.ethers.keccak256(hre.ethers.toUtf8Bytes("KEEPER_ROLE"));
+  const ROUTER_ROLE = hre.ethers.keccak256(hre.ethers.toUtf8Bytes("ROUTER_ROLE"));
+
+  let tx;
+  tx = await pusd.grantRole(MINTER_ROLE, vaultAddr);
+  await tx.wait();
+  console.log("  Granted MINTER_ROLE to vault on pUSD");
+
+  tx = await stakingManager.grantRole(VAULT_ROLE, vaultAddr);
+  await tx.wait();
+  console.log("  Granted VAULT_ROLE to vault on StakingManager");
+
+  tx = await vault.grantRole(OPTIMIZER_ROLE, optimizerAddr);
+  await tx.wait();
+  console.log("  Granted OPTIMIZER_ROLE to optimizer on vault");
+
+  tx = await optimizer.grantRole(KEEPER_ROLE, deployer.address);
+  await tx.wait();
+  console.log("  Granted KEEPER_ROLE to deployer on optimizer");
+
+  tx = await yieldRouter.grantRole(ROUTER_ROLE, optimizerAddr);
+  await tx.wait();
+  console.log("  Granted ROUTER_ROLE to optimizer on YieldRouter");
+
+  // Also grant OPTIMIZER_ROLE to deployer for manual harvestYield calls
+  tx = await vault.grantRole(OPTIMIZER_ROLE, deployer.address);
+  await tx.wait();
+  console.log("  Granted OPTIMIZER_ROLE to deployer on vault");
+
+  // Wire oracle to vault
+  tx = await vault.setPriceOracle(oracleAddr);
+  await tx.wait();
+  console.log("  Set price oracle on vault");
+
+  // 9. Summary
+  console.log("---");
+  console.log("Deployment complete! Contract addresses:");
+  console.log(JSON.stringify({
+    WPAS: wpasAddr,
+    PUSDStablecoin: pusdAddr,
+    StakingManager: stakingAddr,
+    PolkaYieldXVault: vaultAddr,
+    YieldRouter: routerAddr,
+    YieldOptimizer: optimizerAddr,
+    MockPriceOracle: oracleAddr,
+  }, null, 2));
+  console.log("---");
+  console.log("Update your .env and frontend/src/utils/constants.ts with these addresses.");
+}
+
+main()
+  .then(() => process.exit(0))
+  .catch((error) => {
+    console.error(error);
+    process.exit(1);
+  });
+
+
+
+================================================
+FILE: contracts/scripts/interact.js
+================================================
+const hre = require("hardhat");
+
+async function main() {
+  const [user] = await hre.ethers.getSigners();
+  console.log("Interacting with PolkaYieldX as:", user.address);
+  console.log("Balance:", hre.ethers.formatEther(await hre.ethers.provider.getBalance(user.address)), "PAS");
+  console.log("---");
+
+  // Read addresses from env or use hardcoded testnet addresses
+  const wpasAddr = process.env.WPAS_ADDRESS || "";
+  const vaultAddr = process.env.VAULT_ADDRESS || "";
+  const pusdAddr = process.env.PUSD_ADDRESS || "";
+  const stakingAddr = process.env.STAKING_MANAGER_ADDRESS || "";
+
+  if (!wpasAddr || !vaultAddr) {
+    console.log("Set WPAS_ADDRESS and VAULT_ADDRESS env vars, or update this script with deployed addresses.");
+    return;
+  }
+
+  const wpas = await hre.ethers.getContractAt("WPAS", wpasAddr);
+  const vault = await hre.ethers.getContractAt("PolkaYieldXVault", vaultAddr);
+  const pusd = await hre.ethers.getContractAt("PUSDStablecoin", pusdAddr);
+
+  // 1. Wrap some PAS into WPAS
+  const depositAmount = hre.ethers.parseEther("1.0");
+  console.log("Step 1: Wrapping 1.0 PAS into WPAS...");
+  let tx = await wpas.deposit({ value: depositAmount });
+  await tx.wait();
+  console.log("  WPAS balance:", hre.ethers.formatEther(await wpas.balanceOf(user.address)));
+
+  // 2. Approve vault to spend WPAS
+  console.log("Step 2: Approving vault to spend WPAS...");
+  tx = await wpas.approve(vaultAddr, depositAmount);
+  await tx.wait();
+  console.log("  Approved.");
+
+  // 3. Deposit into vault
+  console.log("Step 3: Depositing 1.0 WPAS into vault...");
+  tx = await vault.deposit(depositAmount, user.address);
+  await tx.wait();
+  console.log("  Vault shares:", hre.ethers.formatEther(await vault.balanceOf(user.address)));
+  console.log("  pUSD balance:", hre.ethers.formatEther(await pusd.balanceOf(user.address)));
+
+  // 4. Check vault state
+  console.log("Step 4: Vault state...");
+  console.log("  Total assets:", hre.ethers.formatEther(await vault.totalAssets()));
+  console.log("  Total supply:", hre.ethers.formatEther(await vault.totalSupply()));
+  console.log("  Total pUSD minted:", hre.ethers.formatEther(await vault.totalPUSDMinted()));
+
+  // 5. Approve vault for pUSD burn (needed for withdrawal)
+  const pusdBalance = await pusd.balanceOf(user.address);
+  console.log("Step 5: Approving vault to burn pUSD...");
+  tx = await pusd.approve(vaultAddr, pusdBalance);
+  await tx.wait();
+
+  // 6. Withdraw
+  const shares = await vault.balanceOf(user.address);
+  console.log("Step 6: Redeeming all vault shares...");
+  tx = await vault.redeem(shares, user.address, user.address);
+  await tx.wait();
+  console.log("  Vault shares after:", hre.ethers.formatEther(await vault.balanceOf(user.address)));
+  console.log("  WPAS balance after:", hre.ethers.formatEther(await wpas.balanceOf(user.address)));
+  console.log("  pUSD balance after:", hre.ethers.formatEther(await pusd.balanceOf(user.address)));
+
+  console.log("---");
+  console.log("Interaction complete.");
+}
+
+main()
+  .then(() => process.exit(0))
+  .catch((error) => {
+    console.error(error);
+    process.exit(1);
+  });
+
+
+
+================================================
+FILE: contracts/scripts/keeper.js
+================================================
+const hre = require("hardhat");
+
+const POLL_INTERVAL_MS = 60_000; // 1 minute
+
+async function main() {
+  const [keeper] = await hre.ethers.getSigners();
+  console.log("Keeper bot started with account:", keeper.address);
+
+  const optimizerAddr = process.env.YIELD_OPTIMIZER_ADDRESS;
+  const vaultAddr = process.env.VAULT_ADDRESS;
+
+  if (!optimizerAddr || !vaultAddr) {
+    console.log("Set YIELD_OPTIMIZER_ADDRESS and VAULT_ADDRESS in .env");
+    process.exit(1);
+  }
+
+  const optimizer = await hre.ethers.getContractAt("YieldOptimizer", optimizerAddr);
+  const vault = await hre.ethers.getContractAt("PolkaYieldXVault", vaultAddr);
+
+  console.log("Monitoring optimizer at:", optimizerAddr);
+  console.log("Vault at:", vaultAddr);
+  console.log(`Polling every ${POLL_INTERVAL_MS / 1000}s...`);
+  console.log("---");
+
+  async function tick() {
+    try {
+      // 1. Check if rebalance is needed
+      const [bestId, bestApy, shouldRebalance] = await optimizer.evaluate();
+      console.log(
+        `[${new Date().toISOString()}] Evaluate: bestSource=${bestId}, bestApy=${bestApy}bps, shouldRebalance=${shouldRebalance}`
+      );
+
+      if (shouldRebalance) {
+        const cooldown = await optimizer.evaluationCooldown();
+        const lastEval = await optimizer.lastEvaluationTime();
+        const now = BigInt(Math.floor(Date.now() / 1000));
+
+        if (now >= lastEval + cooldown) {
+          console.log("  -> Triggering rebalance...");
+          const tx = await optimizer.rebalance();
+          const receipt = await tx.wait();
+          console.log(`  -> Rebalance tx: ${receipt.hash}`);
+        } else {
+          const remaining = Number(lastEval + cooldown - now);
+          console.log(`  -> Cooldown active, ${remaining}s remaining`);
+        }
+      }
+
+      // 2. Harvest yield from vault
+      const totalStaked = await vault.totalStaked();
+      if (totalStaked > 0n) {
+        console.log("  -> Harvesting yield...");
+        const tx = await vault.harvestYield();
+        const receipt = await tx.wait();
+        console.log(`  -> Harvest tx: ${receipt.hash}`);
+        const totalAssets = await vault.totalAssets();
+        console.log(`  -> Vault totalAssets after harvest: ${hre.ethers.formatEther(totalAssets)} WPAS`);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes("CooldownNotElapsed") || msg.includes("RebalanceNotNeeded")) {
+        console.log(`  -> Skipped: ${msg.split("(")[0].trim()}`);
+      } else {
+        console.error("  -> Error:", msg);
+      }
+    }
+  }
+
+  // Run immediately then poll
+  await tick();
+  setInterval(tick, POLL_INTERVAL_MS);
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
+
+
+
+================================================
+FILE: contracts/test/MockPriceOracle.test.js
+================================================
+const { expect } = require("chai");
+const { ethers } = require("hardhat");
+
+describe("MockPriceOracle", function () {
+  let oracle, owner, other;
+
+  beforeEach(async function () {
+    [owner, other] = await ethers.getSigners();
+    const Oracle = await ethers.getContractFactory("MockPriceOracle");
+    oracle = await Oracle.deploy(owner.address, 6_50000000);
+    await oracle.waitForDeployment();
+  });
+
+  it("should return initial price", async function () {
+    expect(await oracle.getPrice()).to.equal(6_50000000);
+  });
+
+  it("should return 8 decimals", async function () {
+    expect(await oracle.decimals()).to.equal(8);
+  });
+
+  it("should expose latestRoundData", async function () {
+    const [, answer] = await oracle.latestRoundData();
+    expect(answer).to.equal(6_50000000);
+  });
+
+  it("should allow admin to update price", async function () {
+    await oracle.setPrice(7_00000000);
+    expect(await oracle.getPrice()).to.equal(7_00000000);
+  });
+
+  it("should reject zero/negative price", async function () {
+    await expect(oracle.setPrice(0)).to.be.revertedWithCustomError(oracle, "PriceMustBePositive");
+  });
+
+  it("should reject non-admin price updates", async function () {
+    await expect(oracle.connect(other).setPrice(8_00000000)).to.be.reverted;
+  });
+});
+
+
+
+================================================
+FILE: contracts/test/PolkaYieldXVault.test.js
+================================================
+const { expect } = require("chai");
+const { ethers } = require("hardhat");
+const { time } = require("@nomicfoundation/hardhat-toolbox/network-helpers");
+
+describe("PolkaYieldXVault", function () {
+  let wpas, pusd, stakingManager, vault, optimizer, oracle;
+  let owner, user, guardian, attacker;
+  const MINTER_ROLE = ethers.keccak256(ethers.toUtf8Bytes("MINTER_ROLE"));
+  const VAULT_ROLE = ethers.keccak256(ethers.toUtf8Bytes("VAULT_ROLE"));
+  const OPTIMIZER_ROLE = ethers.keccak256(ethers.toUtf8Bytes("OPTIMIZER_ROLE"));
+  const GUARDIAN_ROLE = ethers.keccak256(ethers.toUtf8Bytes("GUARDIAN_ROLE"));
+
+  beforeEach(async function () {
+    [owner, user, guardian, attacker] = await ethers.getSigners();
+
+    const WPAS = await ethers.getContractFactory("WPAS");
+    wpas = await WPAS.deploy();
+    await wpas.waitForDeployment();
+
+    const PUSD = await ethers.getContractFactory("PUSDStablecoin");
+    pusd = await PUSD.deploy(owner.address);
+    await pusd.waitForDeployment();
+
+    const SM = await ethers.getContractFactory("StakingManager");
+    stakingManager = await SM.deploy(owner.address, 1200);
+    await stakingManager.waitForDeployment();
+
+    const Vault = await ethers.getContractFactory("PolkaYieldXVault");
+    vault = await Vault.deploy(
+      await wpas.getAddress(),
+      await stakingManager.getAddress(),
+      await pusd.getAddress(),
+      owner.address
+    );
+    await vault.waitForDeployment();
+
+    const Oracle = await ethers.getContractFactory("MockPriceOracle");
+    oracle = await Oracle.deploy(owner.address, 1_00000000); // $1.00 for easy math
+    await oracle.waitForDeployment();
+
+    await pusd.grantRole(MINTER_ROLE, await vault.getAddress());
+    await stakingManager.grantRole(VAULT_ROLE, await vault.getAddress());
+    await vault.grantRole(GUARDIAN_ROLE, guardian.address);
+    await vault.grantRole(OPTIMIZER_ROLE, owner.address);
+  });
+
+  async function wrapAndApprove(signer, amount) {
+    await wpas.connect(signer).deposit({ value: amount });
+    await wpas.connect(signer).approve(await vault.getAddress(), amount);
+  }
+
+  describe("Deployment", function () {
+    it("should set correct name and symbol", async function () {
+      expect(await vault.name()).to.equal("PolkaYieldX Vault Share");
+      expect(await vault.symbol()).to.equal("pyxDOT");
+    });
+
+    it("should reference correct underlying asset", async function () {
+      expect(await vault.asset()).to.equal(await wpas.getAddress());
+    });
+
+    it("should set 150% collateral ratio", async function () {
+      expect(await vault.collateralRatioBps()).to.equal(15000);
+    });
+  });
+
+  describe("Deposit", function () {
+    const depositAmount = ethers.parseEther("10");
+
+    it("should mint vault shares on deposit", async function () {
+      await wrapAndApprove(user, depositAmount);
+      await vault.connect(user).deposit(depositAmount, user.address);
+      expect(await vault.balanceOf(user.address)).to.be.gt(0);
+    });
+
+    it("should mint pUSD at collateral ratio", async function () {
+      await wrapAndApprove(user, depositAmount);
+      await vault.connect(user).deposit(depositAmount, user.address);
+      const expectedPusd = depositAmount * 10000n / 15000n;
+      expect(await pusd.balanceOf(user.address)).to.equal(expectedPusd);
+    });
+
+    it("should increase totalStaked", async function () {
+      await wrapAndApprove(user, depositAmount);
+      await vault.connect(user).deposit(depositAmount, user.address);
+      expect(await vault.totalStaked()).to.equal(depositAmount);
+    });
+
+    it("should update staking manager", async function () {
+      await wrapAndApprove(user, depositAmount);
+      await vault.connect(user).deposit(depositAmount, user.address);
+      expect(await stakingManager.getStakedBalance()).to.equal(depositAmount);
+    });
+  });
+
+  describe("Withdraw", function () {
+    const depositAmount = ethers.parseEther("10");
+
+    beforeEach(async function () {
+      await wrapAndApprove(user, depositAmount);
+      await vault.connect(user).deposit(depositAmount, user.address);
+    });
+
+    it("should burn pUSD and return WPAS on redeem", async function () {
+      const shares = await vault.balanceOf(user.address);
+      const pusdBalance = await pusd.balanceOf(user.address);
+
+      await pusd.connect(user).approve(await vault.getAddress(), pusdBalance);
+      await vault.connect(user).redeem(shares, user.address, user.address);
+
+      expect(await vault.balanceOf(user.address)).to.equal(0);
+      expect(await pusd.balanceOf(user.address)).to.equal(0);
+      expect(await wpas.balanceOf(user.address)).to.equal(depositAmount);
+    });
+
+    it("should support partial redemption", async function () {
+      const shares = await vault.balanceOf(user.address);
+      const halfShares = shares / 2n;
+      const pusdBalance = await pusd.balanceOf(user.address);
+
+      await pusd.connect(user).approve(await vault.getAddress(), pusdBalance);
+      await vault.connect(user).redeem(halfShares, user.address, user.address);
+
+      expect(await vault.balanceOf(user.address)).to.be.gt(0);
+      expect(await wpas.balanceOf(user.address)).to.be.gt(0);
+    });
+  });
+
+  describe("Exploit prevention", function () {
+    const depositAmount = ethers.parseEther("10");
+
+    it("should revert withdrawal when pUSD has been transferred away", async function () {
+      await wrapAndApprove(user, depositAmount);
+      await vault.connect(user).deposit(depositAmount, user.address);
+
+      // Transfer all pUSD to attacker
+      const pusdBalance = await pusd.balanceOf(user.address);
+      await pusd.connect(user).transfer(attacker.address, pusdBalance);
+
+      expect(await pusd.balanceOf(user.address)).to.equal(0);
+
+      const shares = await vault.balanceOf(user.address);
+      await pusd.connect(user).approve(await vault.getAddress(), ethers.MaxUint256);
+
+      // Attempting to redeem should revert because user has no pUSD to burn
+      await expect(
+        vault.connect(user).redeem(shares, user.address, user.address)
+      ).to.be.reverted;
+    });
+  });
+
+  describe("Yield harvest", function () {
+    const depositAmount = ethers.parseEther("1000");
+
+    it("should compound rewards and increase totalAssets via harvestYield", async function () {
+      await wrapAndApprove(user, depositAmount);
+      await vault.connect(user).deposit(depositAmount, user.address);
+
+      await time.increase(30 * 24 * 60 * 60);
+
+      const totalBefore = await vault.totalAssets();
+      await vault.connect(owner).harvestYield();
+      const totalAfter = await vault.totalAssets();
+
+      expect(totalAfter).to.be.gt(totalBefore);
+    });
+
+    it("should increase share price after harvest", async function () {
+      await wrapAndApprove(user, depositAmount);
+      await vault.connect(user).deposit(depositAmount, user.address);
+
+      const sharesBefore = await vault.balanceOf(user.address);
+      const valueBefore = await vault.convertToAssets(sharesBefore);
+
+      await time.increase(30 * 24 * 60 * 60);
+      await vault.connect(owner).harvestYield();
+
+      const valueAfter = await vault.convertToAssets(sharesBefore);
+      expect(valueAfter).to.be.gt(valueBefore);
+    });
+  });
+
+  describe("Price Oracle", function () {
+    const depositAmount = ethers.parseEther("10");
+
+    it("should use static ratio when no oracle is set", async function () {
+      await wrapAndApprove(user, depositAmount);
+      await vault.connect(user).deposit(depositAmount, user.address);
+      const expectedPusd = depositAmount * 10000n / 15000n;
+      expect(await pusd.balanceOf(user.address)).to.equal(expectedPusd);
+    });
+
+    it("should use oracle price for pUSD minting", async function () {
+      // Set oracle with PAS = $6.50
+      const oracleHigh = await (await ethers.getContractFactory("MockPriceOracle")).deploy(owner.address, 6_50000000);
+      await oracleHigh.waitForDeployment();
+      await vault.setPriceOracle(await oracleHigh.getAddress());
+
+      await wrapAndApprove(user, depositAmount);
+      await vault.connect(user).deposit(depositAmount, user.address);
+
+      // pUSD = (assets * price * 10000) / (15000 * 10^8)
+      // = (10e18 * 650000000 * 10000) / (15000 * 100000000)
+      // = 10e18 * 6.5 / 1.5 ≈ 43.333...e18
+      const pusdBalance = await pusd.balanceOf(user.address);
+      expect(pusdBalance).to.be.gt(ethers.parseEther("43"));
+      expect(pusdBalance).to.be.lt(ethers.parseEther("44"));
+    });
+  });
+
+  describe("Pausable", function () {
+    it("should pause and unpause", async function () {
+      await vault.connect(guardian).pause();
+      const depositAmount = ethers.parseEther("1");
+      await wrapAndApprove(user, depositAmount);
+
+      await expect(
+        vault.connect(user).deposit(depositAmount, user.address)
+      ).to.be.reverted;
+
+      await vault.connect(guardian).unpause();
+      await vault.connect(user).deposit(depositAmount, user.address);
+      expect(await vault.balanceOf(user.address)).to.be.gt(0);
+    });
+  });
+
+  describe("Collateral ratio", function () {
+    it("should allow admin to update ratio", async function () {
+      await vault.setCollateralRatio(20000);
+      expect(await vault.collateralRatioBps()).to.equal(20000);
+    });
+
+    it("should reject ratio below 100%", async function () {
+      await expect(
+        vault.setCollateralRatio(5000)
+      ).to.be.revertedWithCustomError(vault, "CollateralRatioTooLow");
+    });
+  });
+});
+
+
+
+================================================
+FILE: contracts/test/PUSDStablecoin.test.js
+================================================
+const { expect } = require("chai");
+const { ethers } = require("hardhat");
+
+describe("PUSDStablecoin", function () {
+  let pusd, owner, minter, user;
+  const MINTER_ROLE = ethers.keccak256(ethers.toUtf8Bytes("MINTER_ROLE"));
+
+  beforeEach(async function () {
+    [owner, minter, user] = await ethers.getSigners();
+    const PUSD = await ethers.getContractFactory("PUSDStablecoin");
+    pusd = await PUSD.deploy(owner.address);
+    await pusd.waitForDeployment();
+    await pusd.grantRole(MINTER_ROLE, minter.address);
+  });
+
+  describe("Deployment", function () {
+    it("should set correct name and symbol", async function () {
+      expect(await pusd.name()).to.equal("PolkaYieldX USD");
+      expect(await pusd.symbol()).to.equal("pUSD");
+    });
+
+    it("should grant DEFAULT_ADMIN_ROLE to deployer", async function () {
+      const DEFAULT_ADMIN = ethers.ZeroHash;
+      expect(await pusd.hasRole(DEFAULT_ADMIN, owner.address)).to.be.true;
+    });
+
+    it("should revert on zero admin address", async function () {
+      const PUSD = await ethers.getContractFactory("PUSDStablecoin");
+      await expect(PUSD.deploy(ethers.ZeroAddress)).to.be.revertedWithCustomError(pusd, "ZeroAddress");
+    });
+  });
+
+  describe("Minting", function () {
+    it("should allow MINTER_ROLE to mint", async function () {
+      await pusd.connect(minter).mint(user.address, ethers.parseEther("100"));
+      expect(await pusd.balanceOf(user.address)).to.equal(ethers.parseEther("100"));
+    });
+
+    it("should reject mint from non-minter", async function () {
+      await expect(
+        pusd.connect(user).mint(user.address, ethers.parseEther("100"))
+      ).to.be.reverted;
+    });
+  });
+
+  describe("Burning", function () {
+    beforeEach(async function () {
+      await pusd.connect(minter).mint(user.address, ethers.parseEther("100"));
+    });
+
+    it("should allow holder to burn own tokens", async function () {
+      await pusd.connect(user).burn(ethers.parseEther("50"));
+      expect(await pusd.balanceOf(user.address)).to.equal(ethers.parseEther("50"));
+    });
+
+    it("should allow burnFrom with approval", async function () {
+      await pusd.connect(user).approve(minter.address, ethers.parseEther("30"));
+      await pusd.connect(minter).burnFrom(user.address, ethers.parseEther("30"));
+      expect(await pusd.balanceOf(user.address)).to.equal(ethers.parseEther("70"));
+    });
+  });
+});
+
+
+
+================================================
+FILE: contracts/test/StakingManager.test.js
+================================================
+const { expect } = require("chai");
+const { ethers } = require("hardhat");
+const { time } = require("@nomicfoundation/hardhat-toolbox/network-helpers");
+
+describe("StakingManager", function () {
+  let stakingManager, owner, vault;
+  const VAULT_ROLE = ethers.keccak256(ethers.toUtf8Bytes("VAULT_ROLE"));
+  const APY_BPS = 1200; // 12%
+
+  beforeEach(async function () {
+    [owner, vault] = await ethers.getSigners();
+    const SM = await ethers.getContractFactory("StakingManager");
+    stakingManager = await SM.deploy(owner.address, APY_BPS);
+    await stakingManager.waitForDeployment();
+    await stakingManager.grantRole(VAULT_ROLE, vault.address);
+  });
+
+  describe("Deployment", function () {
+    it("should set correct APY", async function () {
+      expect(await stakingManager.apyBps()).to.equal(APY_BPS);
+    });
+
+    it("should start with zero staked balance", async function () {
+      expect(await stakingManager.getStakedBalance()).to.equal(0);
+    });
+  });
+
+  describe("Staking", function () {
+    it("should track staked balance", async function () {
+      await stakingManager.connect(vault).stake(ethers.parseEther("100"));
+      expect(await stakingManager.getStakedBalance()).to.equal(ethers.parseEther("100"));
+    });
+
+    it("should reject zero stake", async function () {
+      await expect(
+        stakingManager.connect(vault).stake(0)
+      ).to.be.revertedWithCustomError(stakingManager, "ZeroAmount");
+    });
+
+    it("should reject stake from non-vault", async function () {
+      await expect(
+        stakingManager.connect(owner).stake(ethers.parseEther("100"))
+      ).to.be.reverted;
+    });
+  });
+
+  describe("Unstaking", function () {
+    beforeEach(async function () {
+      await stakingManager.connect(vault).stake(ethers.parseEther("100"));
+    });
+
+    it("should reduce staked balance", async function () {
+      await stakingManager.connect(vault).unstake(ethers.parseEther("50"));
+      expect(await stakingManager.getStakedBalance()).to.equal(ethers.parseEther("50"));
+    });
+
+    it("should reject unstake exceeding balance", async function () {
+      await expect(
+        stakingManager.connect(vault).unstake(ethers.parseEther("200"))
+      ).to.be.revertedWithCustomError(stakingManager, "InsufficientStakedBalance");
+    });
+  });
+
+  describe("Reward accrual", function () {
+    it("should accrue rewards over time", async function () {
+      await stakingManager.connect(vault).stake(ethers.parseEther("1000"));
+
+      // Advance 1 year
+      await time.increase(365 * 24 * 60 * 60);
+
+      const rewards = await stakingManager.getRewards();
+      // 1000 * 12% = 120 (approximately, accounting for time precision)
+      const expected = ethers.parseEther("120");
+      const tolerance = ethers.parseEther("1"); // within 1 token
+      expect(rewards).to.be.closeTo(expected, tolerance);
+    });
+
+    it("should return total value including rewards", async function () {
+      await stakingManager.connect(vault).stake(ethers.parseEther("1000"));
+      await time.increase(365 * 24 * 60 * 60);
+
+      const total = await stakingManager.getTotalValue();
+      const expected = ethers.parseEther("1120");
+      const tolerance = ethers.parseEther("1");
+      expect(total).to.be.closeTo(expected, tolerance);
+    });
+
+    it("should claim rewards and reset accumulator", async function () {
+      await stakingManager.connect(vault).stake(ethers.parseEther("1000"));
+      await time.increase(365 * 24 * 60 * 60);
+
+      await stakingManager.connect(vault).claimRewards();
+      expect(await stakingManager.accumulatedRewards()).to.equal(0);
+    });
+  });
+
+  describe("Admin", function () {
+    it("should allow admin to update APY", async function () {
+      await stakingManager.setApyBps(1500);
+      expect(await stakingManager.apyBps()).to.equal(1500);
+    });
+  });
+});
+
+
+
+================================================
+FILE: frontend/next-env.d.ts
+================================================
+/// <reference types="next" />
+/// <reference types="next/image-types/global" />
+/// <reference path="./.next/types/routes.d.ts" />
+
+// NOTE: This file should not be edited
+// see https://nextjs.org/docs/app/api-reference/config/typescript for more information.
+
+
+
+================================================
+FILE: frontend/next.config.js
+================================================
+/** @type {import('next').NextConfig} */
+const nextConfig = {
+  reactStrictMode: true,
+  experimental: {
+    optimizeCss: true,
+  },
+  images: {
+    unoptimized: true,
+  },
+};
+
+module.exports = nextConfig;
+
+
+
+================================================
+FILE: frontend/package.json
+================================================
+{
+  "name": "polkayieldx-frontend",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "next lint"
+  },
+  "dependencies": {
+    "critters": "^0.0.23",
+    "next": "^15.1.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "sonner": "^2.0.7",
+    "viem": "^2.23.6"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "autoprefixer": "^10.4.0",
+    "postcss": "^8.4.0",
+    "tailwindcss": "^3.4.0",
+    "typescript": "^5.7.0"
+  }
+}
+
+
+
+================================================
+FILE: frontend/postcss.config.js
+================================================
+module.exports = {
+  plugins: {
+    tailwindcss: {},
+    autoprefixer: {},
+  },
+};
+
+
+
+================================================
+FILE: frontend/tailwind.config.js
+================================================
+/** @type {import('tailwindcss').Config} */
+module.exports = {
+  content: ["./src/**/*.{js,ts,jsx,tsx,mdx}"],
+  theme: {
+    extend: {
+      colors: {
+        polkadot: {
+          pink: "#E6007A",
+          purple: "#6D3AEE",
+          dark: "#1A1A2E",
+          darker: "#0F0F1A",
+          card: "#16213E",
+          border: "#2A2A4A",
+        },
+      },
+      backgroundImage: {
+        "gradient-polkadot": "linear-gradient(135deg, #E6007A 0%, #6D3AEE 100%)",
+      },
+    },
+  },
+  plugins: [],
+};
+
+
+
+================================================
+FILE: frontend/tsconfig.json
+================================================
+{
+  "compilerOptions": {
+    "target": "ES2017",
+    "lib": ["dom", "dom.iterable", "esnext"],
+    "allowJs": true,
+    "skipLibCheck": true,
+    "strict": true,
+    "noEmit": true,
+    "esModuleInterop": true,
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "jsx": "preserve",
+    "incremental": true,
+    "plugins": [{ "name": "next" }],
+    "paths": {
+      "@/*": ["./src/*"]
+    }
+  },
+  "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts"],
+  "exclude": ["node_modules"]
+}
+
+
+
+================================================
+FILE: frontend/src/app/globals.css
+================================================
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --foreground: #ededed;
+  --background: #0f0f1a;
+}
+
+body {
+  color: var(--foreground);
+  background: var(--background);
+  font-family: system-ui, -apple-system, sans-serif;
+}
+
+@layer utilities {
+  .text-gradient {
+    @apply bg-gradient-polkadot bg-clip-text text-transparent;
+  }
+}
+
+
+
+================================================
+FILE: frontend/src/app/layout.tsx
+================================================
+import type { Metadata } from "next";
+import { Toaster } from "sonner";
+import "./globals.css";
+
+const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || "https://polkayieldx.vercel.app";
+
+export const metadata: Metadata = {
+  title: "PolkaYieldX - Hybrid Yield-Bearing Stablecoin Vault",
+  description:
+    "The first yield-bearing stablecoin on Polkadot Hub backed by auto-staked native DOT, tokenized as ERC4626 shares, with XCM for cross-parachain yield optimization.",
+  metadataBase: new URL(siteUrl),
+  openGraph: {
+    title: "PolkaYieldX - Yield-Bearing pUSD on Polkadot Hub",
+    description:
+      "Deposit DOT, earn 12% staking yield, mint pUSD stablecoin. Native Staking + XCM + ERC4626 on Polkadot Hub.",
+    url: siteUrl,
+    siteName: "PolkaYieldX",
+    type: "website",
+    locale: "en_US",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "PolkaYieldX - Yield-Bearing pUSD on Polkadot Hub",
+    description:
+      "Deposit DOT, earn 12% staking yield, mint pUSD stablecoin. Native Staking + XCM + ERC4626.",
+  },
+  icons: {
+    icon: "/favicon.svg",
+  },
+  robots: {
+    index: true,
+    follow: true,
+  },
+};
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <html lang="en" suppressHydrationWarning>
+      <body className="min-h-screen flex flex-col bg-polkadot-darker text-white antialiased" suppressHydrationWarning>
+        {children}
+        <Toaster
+          theme="dark"
+          position="bottom-right"
+          toastOptions={{
+            style: {
+              background: "#1a1b2e",
+              border: "1px solid rgba(230,0,122,0.3)",
+              color: "#fff",
+            },
+          }}
+        />
+      </body>
+    </html>
+  );
+}
+
+
+
+================================================
+FILE: frontend/src/app/page.tsx
+================================================
+"use client";
+
+import Link from "next/link";
+import { useWallet } from "@/hooks/useWallet";
+import { useVault } from "@/hooks/useVault";
+import { useStablecoin } from "@/hooks/useStablecoin";
+import { Header } from "@/components/Header";
+import { Footer } from "@/components/Footer";
+import { StatsPanel } from "@/components/StatsPanel";
+import { MOCK_APY } from "@/utils/constants";
+
+export default function Home() {
+  const { wallet, isConnecting, connect, switchChain } = useWallet();
+  const { stats } = useVault(wallet.address);
+  const { totalSupply } = useStablecoin();
+
+  return (
+    <>
+      <Header
+        wallet={wallet}
+        isConnecting={isConnecting}
+        onConnect={connect}
+        onSwitchChain={switchChain}
+      />
+
+      <main className="flex-1">
+        {/* Hero */}
+        <section className="relative overflow-hidden">
+          <div className="absolute inset-0 bg-gradient-to-b from-polkadot-pink/5 via-transparent to-transparent" />
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-24 relative">
+            <div className="max-w-3xl mx-auto text-center">
+              <h1 className="text-5xl sm:text-6xl font-bold mb-6">
+                <span className="text-gradient">Yield-Bearing</span>
+                <br />
+                Stablecoin Vault
+              </h1>
+              <p className="text-lg text-gray-400 mb-8 max-w-2xl mx-auto">
+                Deposit DOT into the first hybrid ERC4626 vault on Polkadot Hub.
+                Earn {MOCK_APY}% staking yield while minting pUSD stablecoin --
+                powered by native precompiles, XCM cross-chain routing, and
+                an on-chain yield optimizer.
+              </p>
+              <div className="flex items-center justify-center gap-4">
+                <Link
+                  href="/vault"
+                  className="px-6 py-3 rounded-lg bg-gradient-polkadot text-white font-medium hover:opacity-90 transition-opacity"
+                >
+                  Launch App
+                </Link>
+                <a
+                  href="https://docs.polkadot.com/reference/polkadot-hub/smart-contracts/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-6 py-3 rounded-lg border border-polkadot-border text-gray-300 hover:text-white hover:border-gray-500 transition-colors"
+                >
+                  Documentation
+                </a>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Stats */}
+        <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pb-16">
+          <StatsPanel stats={stats} pusdTotalSupply={totalSupply} />
+        </section>
+
+        {/* Features */}
+        <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pb-24">
+          <h2 className="text-2xl font-bold text-center mb-12">Built on Polkadot Hub</h2>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+            {[
+              {
+                title: "Native Staking Yield",
+                desc: "Deposits are staked via the native staking interface, earning real protocol yield without selling your DOT.",
+              },
+              {
+                title: "XCM Cross-Chain",
+                desc: "The YieldRouter uses the XCM precompile to route yield optimization messages across parachains natively.",
+              },
+              {
+                title: "ERC4626 Standard",
+                desc: "Fully composable vault shares. Other protocols can build on top of PolkaYieldX as a DeFi primitive.",
+              },
+              {
+                title: "Over-Collateralized pUSD",
+                desc: "Stablecoin minted at 150% collateral ratio. Backed by staked DOT with shared security guarantees.",
+              },
+              {
+                title: "On-Chain Optimizer",
+                desc: "Heuristic yield strategy engine running fully on-chain. Rebalances across sources when differential exceeds threshold.",
+              },
+              {
+                title: "OpenZeppelin Security",
+                desc: "Built with OZ v5: ERC4626, AccessControl, ReentrancyGuard, Pausable, SafeERC20. Production-grade from day one.",
+              },
+            ].map((feature) => (
+              <div
+                key={feature.title}
+                className="p-6 rounded-xl bg-polkadot-card border border-polkadot-border hover:border-polkadot-pink/30 transition-colors"
+              >
+                <h3 className="text-lg font-semibold text-white mb-2">{feature.title}</h3>
+                <p className="text-sm text-gray-400">{feature.desc}</p>
+              </div>
+            ))}
+          </div>
+        </section>
+      </main>
+
+      <Footer />
+    </>
+  );
+}
+
+
+
+================================================
+FILE: frontend/src/app/sitemap.ts
+================================================
+import type { MetadataRoute } from "next";
+
+export default function sitemap(): MetadataRoute.Sitemap {
+  const baseUrl = process.env.NEXT_PUBLIC_SITE_URL || "https://polkayieldx.vercel.app";
+  return [
+    { url: baseUrl, lastModified: new Date(), changeFrequency: "weekly", priority: 1 },
+    { url: `${baseUrl}/vault`, lastModified: new Date(), changeFrequency: "weekly", priority: 0.9 },
+    { url: `${baseUrl}/dashboard`, lastModified: new Date(), changeFrequency: "weekly", priority: 0.8 },
+  ];
+}
+
+
+
+================================================
+FILE: frontend/src/app/dashboard/page.tsx
+================================================
+"use client";
+
+import { useWallet } from "@/hooks/useWallet";
+import { useVault } from "@/hooks/useVault";
+import { useStablecoin } from "@/hooks/useStablecoin";
+import { Header } from "@/components/Header";
+import { Footer } from "@/components/Footer";
+import { StatsPanel } from "@/components/StatsPanel";
+import { TransactionHistory } from "@/components/TransactionHistory";
+import { formatPAS, MOCK_APY } from "@/utils/constants";
+
+export default function DashboardPage() {
+  const { wallet, isConnecting, connect, switchChain } = useWallet();
+  const { stats, position, isLoading } = useVault(wallet.address);
+  const { totalSupply } = useStablecoin();
+
+  const isConnected = wallet.isConnected && wallet.isCorrectChain;
+
+  return (
+    <>
+      <Header
+        wallet={wallet}
+        isConnecting={isConnecting}
+        onConnect={connect}
+        onSwitchChain={switchChain}
+      />
+
+      <main className="flex-1 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        <div className="mb-8">
+          <h1 className="text-3xl font-bold mb-2">Dashboard</h1>
+          <p className="text-gray-400">
+            Your portfolio overview and protocol statistics.
+          </p>
+        </div>
+
+        <div className="mb-8">
+          <StatsPanel stats={stats} pusdTotalSupply={totalSupply} />
+        </div>
+
+        {!isConnected ? (
+          <div className="text-center py-16 rounded-xl bg-polkadot-card border border-polkadot-border">
+            <p className="text-gray-500 mb-4">Connect your wallet to view your positions.</p>
+            <button
+              onClick={connect}
+              className="px-6 py-2.5 rounded-lg bg-gradient-polkadot text-white text-sm font-medium hover:opacity-90 transition-opacity"
+            >
+              Connect Wallet
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* Position Card */}
+            <div className="rounded-xl bg-polkadot-card border border-polkadot-border p-6">
+              <h3 className="text-lg font-semibold text-white mb-4">Your Position</h3>
+              {isLoading ? (
+                <div className="animate-pulse space-y-3">
+                  {[1, 2, 3, 4].map((i) => (
+                    <div key={i} className="h-6 bg-polkadot-dark rounded" />
+                  ))}
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <div className="flex justify-between py-2 border-b border-polkadot-border">
+                    <span className="text-gray-400">Vault Shares</span>
+                    <span className="text-white font-medium">
+                      {formatPAS(position.shares)} pyxDOT
+                    </span>
+                  </div>
+                  <div className="flex justify-between py-2 border-b border-polkadot-border">
+                    <span className="text-gray-400">Share Value</span>
+                    <span className="text-white font-medium">
+                      {formatPAS(position.shareValue)} PAS
+                    </span>
+                  </div>
+                  <div className="flex justify-between py-2 border-b border-polkadot-border">
+                    <span className="text-gray-400">pUSD Balance</span>
+                    <span className="text-white font-medium">
+                      {formatPAS(position.pusdBalance)} pUSD
+                    </span>
+                  </div>
+                  <div className="flex justify-between py-2 border-b border-polkadot-border">
+                    <span className="text-gray-400">WPAS Balance</span>
+                    <span className="text-white font-medium">
+                      {formatPAS(position.wpasBalance)} WPAS
+                    </span>
+                  </div>
+                  <div className="flex justify-between py-2">
+                    <span className="text-gray-400">Native Balance</span>
+                    <span className="text-white font-medium">
+                      {formatPAS(position.nativeBalance)} PAS
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Yield Info Card */}
+            <div className="rounded-xl bg-polkadot-card border border-polkadot-border p-6">
+              <h3 className="text-lg font-semibold text-white mb-4">Yield Information</h3>
+              <div className="space-y-3">
+                <div className="flex justify-between py-2 border-b border-polkadot-border">
+                  <span className="text-gray-400">Current APY</span>
+                  <span className="text-green-400 font-medium">{MOCK_APY}%</span>
+                </div>
+                <div className="flex justify-between py-2 border-b border-polkadot-border">
+                  <span className="text-gray-400">Yield Source</span>
+                  <span className="text-white font-medium">Native DOT Staking</span>
+                </div>
+                <div className="flex justify-between py-2 border-b border-polkadot-border">
+                  <span className="text-gray-400">Projected Total Value</span>
+                  <span className="text-white font-medium">
+                    {formatPAS(stats.projectedTotalValue)} PAS
+                  </span>
+                </div>
+                <div className="flex justify-between py-2 border-b border-polkadot-border">
+                  <span className="text-gray-400">Optimizer Status</span>
+                  <span className="text-yellow-400 font-medium">Active</span>
+                </div>
+                <div className="flex justify-between py-2">
+                  <span className="text-gray-400">XCM Routes</span>
+                  <span className="text-gray-400 font-medium">Configurable</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Transaction History */}
+            <div className="lg:col-span-2">
+              <TransactionHistory />
+            </div>
+          </div>
+        )}
+      </main>
+
+      <Footer />
+    </>
+  );
+}
+
+
+
+================================================
+FILE: frontend/src/app/vault/page.tsx
+================================================
+"use client";
+
+import { useWallet } from "@/hooks/useWallet";
+import { useVault } from "@/hooks/useVault";
+import { useStablecoin } from "@/hooks/useStablecoin";
+import { Header } from "@/components/Header";
+import { Footer } from "@/components/Footer";
+import { VaultCard } from "@/components/VaultCard";
+import { StatsPanel } from "@/components/StatsPanel";
+
+export default function VaultPage() {
+  const { wallet, isConnecting, connect, switchChain } = useWallet();
+  const { stats, position, txPending, wrapAndDeposit, redeemAll, redeemShares } = useVault(wallet.address);
+  const { totalSupply } = useStablecoin();
+
+  return (
+    <>
+      <Header
+        wallet={wallet}
+        isConnecting={isConnecting}
+        onConnect={connect}
+        onSwitchChain={switchChain}
+      />
+
+      <main className="flex-1 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        <div className="mb-8">
+          <h1 className="text-3xl font-bold mb-2">Vault</h1>
+          <p className="text-gray-400">
+            Deposit PAS to earn staking yield and mint pUSD stablecoin.
+          </p>
+        </div>
+
+        <div className="mb-8">
+          <StatsPanel stats={stats} pusdTotalSupply={totalSupply} />
+        </div>
+
+        <VaultCard
+          position={position}
+          isConnected={wallet.isConnected && wallet.isCorrectChain}
+          txPending={txPending}
+          onDeposit={wrapAndDeposit}
+          onRedeem={redeemAll}
+          onRedeemShares={redeemShares}
+        />
+      </main>
+
+      <Footer />
+    </>
+  );
+}
+
+
+
+================================================
+FILE: frontend/src/components/Footer.tsx
+================================================
+import { POLKADOT_HUB_TESTNET } from "@/utils/constants";
+
+export function Footer() {
+  return (
+    <footer className="border-t border-polkadot-border mt-auto py-6">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        <div className="flex flex-col sm:flex-row items-center justify-between gap-4 text-sm text-gray-500">
+          <p>PolkaYieldX -- Polkadot Solidity Hackathon 2026</p>
+          <div className="flex items-center gap-4">
+            <a
+              href={POLKADOT_HUB_TESTNET.blockExplorer}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hover:text-gray-300 transition-colors"
+            >
+              Block Explorer
+            </a>
+            <a
+              href={POLKADOT_HUB_TESTNET.faucet}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hover:text-gray-300 transition-colors"
+            >
+              Faucet
+            </a>
+            <a
+              href="https://docs.polkadot.com/reference/polkadot-hub/smart-contracts/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hover:text-gray-300 transition-colors"
+            >
+              Docs
+            </a>
+          </div>
+        </div>
+      </div>
+    </footer>
+  );
+}
+
+
+
+================================================
+FILE: frontend/src/components/Header.tsx
+================================================
+"use client";
+
+import { useState } from "react";
+import Link from "next/link";
+import Image from "next/image";
+import { WalletConnect } from "./WalletConnect";
+import type { WalletState } from "@/types";
+
+interface HeaderProps {
+  wallet: WalletState;
+  isConnecting: boolean;
+  onConnect: () => void;
+  onSwitchChain: () => void;
+}
+
+export function Header({ wallet, isConnecting, onConnect, onSwitchChain }: HeaderProps) {
+  const [mobileOpen, setMobileOpen] = useState(false);
+
+  return (
+    <header className="border-b border-polkadot-border bg-polkadot-darker/80 backdrop-blur-sm sticky top-0 z-50">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        <div className="flex items-center justify-between h-16">
+          <div className="flex items-center gap-8">
+            <Link href="/" className="flex items-center gap-2" aria-label="PolkaYieldX home">
+              <Image
+                src="/favicon.svg"
+                alt="PolkaYieldX logo"
+                width={32}
+                height={32}
+                className="rounded-lg"
+                priority
+              />
+              <span className="text-xl font-bold text-gradient">PolkaYieldX</span>
+            </Link>
+            <nav className="hidden md:flex items-center gap-6" aria-label="Main navigation">
+              <Link
+                href="/vault"
+                className="text-sm text-gray-400 hover:text-white transition-colors"
+              >
+                Vault
+              </Link>
+              <Link
+                href="/dashboard"
+                className="text-sm text-gray-400 hover:text-white transition-colors"
+              >
+                Dashboard
+              </Link>
+            </nav>
+          </div>
+
+          <div className="hidden md:block">
+            <WalletConnect
+              wallet={wallet}
+              isConnecting={isConnecting}
+              onConnect={onConnect}
+              onSwitchChain={onSwitchChain}
+            />
+          </div>
+
+          {/* Mobile hamburger */}
+          <button
+            onClick={() => setMobileOpen(!mobileOpen)}
+            className="md:hidden p-2 rounded-lg text-gray-400 hover:text-white hover:bg-polkadot-card transition-colors"
+            aria-label={mobileOpen ? "Close menu" : "Open menu"}
+            aria-expanded={mobileOpen}
+          >
+            <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+              {mobileOpen ? (
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+              ) : (
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />
+              )}
+            </svg>
+          </button>
+        </div>
+
+        {/* Mobile menu */}
+        {mobileOpen && (
+          <nav className="md:hidden border-t border-polkadot-border py-4 space-y-3" aria-label="Mobile navigation">
+            <Link
+              href="/vault"
+              className="block px-2 py-2 text-sm text-gray-400 hover:text-white transition-colors"
+              onClick={() => setMobileOpen(false)}
+            >
+              Vault
+            </Link>
+            <Link
+              href="/dashboard"
+              className="block px-2 py-2 text-sm text-gray-400 hover:text-white transition-colors"
+              onClick={() => setMobileOpen(false)}
+            >
+              Dashboard
+            </Link>
+            <div className="pt-2">
+              <WalletConnect
+                wallet={wallet}
+                isConnecting={isConnecting}
+                onConnect={onConnect}
+                onSwitchChain={onSwitchChain}
+              />
+            </div>
+          </nav>
+        )}
+      </div>
+    </header>
+  );
+}
+
+
+
+================================================
+FILE: frontend/src/components/StatsPanel.tsx
+================================================
+"use client";
+
+import { formatPAS, MOCK_APY, COLLATERAL_RATIO_DISPLAY } from "@/utils/constants";
+import type { VaultStats } from "@/types";
+
+interface StatsPanelProps {
+  stats: VaultStats;
+  pusdTotalSupply: bigint;
+}
+
+export function StatsPanel({ stats, pusdTotalSupply }: StatsPanelProps) {
+  const cards = [
+    {
+      label: "Total Value Locked",
+      value: `${formatPAS(stats.totalAssets)} PAS`,
+      sub: "Assets in vault",
+    },
+    {
+      label: "Estimated APY",
+      value: `${MOCK_APY}%`,
+      sub: "Native staking yield",
+    },
+    {
+      label: "pUSD Supply",
+      value: formatPAS(pusdTotalSupply),
+      sub: "Stablecoin minted",
+    },
+    {
+      label: "Collateral Ratio",
+      value: `${COLLATERAL_RATIO_DISPLAY}%`,
+      sub: "Over-collateralized",
+    },
+  ];
+
+  return (
+    <section aria-label="Protocol statistics" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      {cards.map((card) => (
+        <article
+          key={card.label}
+          className="p-5 rounded-xl bg-polkadot-card border border-polkadot-border"
+          aria-label={`${card.label}: ${card.value}`}
+        >
+          <p className="text-xs text-gray-500 uppercase tracking-wider mb-1">
+            {card.label}
+          </p>
+          <p className="text-2xl font-bold text-white">{card.value}</p>
+          <p className="text-xs text-gray-400 mt-1">{card.sub}</p>
+        </article>
+      ))}
+    </section>
+  );
+}
+
+
+
+================================================
+FILE: frontend/src/components/TransactionHistory.tsx
+================================================
+"use client";
+
+export function TransactionHistory() {
+  // In production, this would fetch events from the blockchain.
+  // For the hackathon demo, we show a placeholder.
+  return (
+    <div className="rounded-xl bg-polkadot-card border border-polkadot-border p-6">
+      <h3 className="text-lg font-semibold text-white mb-4">Recent Activity</h3>
+      <div className="text-center py-8 text-gray-500 text-sm">
+        <p>Transaction history will appear here after interacting with the vault.</p>
+        <p className="mt-2 text-xs text-gray-600">
+          Events are indexed from on-chain Deposit and Withdraw logs.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+
+
+================================================
+FILE: frontend/src/components/VaultCard.tsx
+================================================
+"use client";
+
+import { useState, useMemo } from "react";
+import { parsePAS, formatPAS, COLLATERAL_RATIO_DISPLAY } from "@/utils/constants";
+import type { UserPosition } from "@/types";
+
+interface VaultCardProps {
+  position: UserPosition;
+  isConnected: boolean;
+  txPending: boolean;
+  onDeposit: (amount: bigint) => Promise<string | undefined>;
+  onRedeem: () => Promise<string | undefined>;
+  onRedeemShares: (shares: bigint) => Promise<string | undefined>;
+}
+
+export function VaultCard({
+  position,
+  isConnected,
+  txPending,
+  onDeposit,
+  onRedeem,
+  onRedeemShares,
+}: VaultCardProps) {
+  const [depositAmount, setDepositAmount] = useState("");
+  const [withdrawAmount, setWithdrawAmount] = useState("");
+  const [activeTab, setActiveTab] = useState<"deposit" | "withdraw">("deposit");
+  const [txHash, setTxHash] = useState<string | null>(null);
+  const [withdrawMode, setWithdrawMode] = useState<"all" | "partial">("all");
+
+  const handleDeposit = async () => {
+    if (!depositAmount || txPending) return;
+    const amount = parsePAS(depositAmount);
+    const hash = await onDeposit(amount);
+    if (hash) {
+      setTxHash(hash);
+      setDepositAmount("");
+    }
+  };
+
+  const handleRedeem = async () => {
+    if (txPending || position.shares <= BigInt(0)) return;
+    let hash: string | undefined;
+    if (withdrawMode === "partial" && withdrawAmount) {
+      const sharesToRedeem = parsePAS(withdrawAmount);
+      if (sharesToRedeem > position.shares) return;
+      hash = await onRedeemShares(sharesToRedeem);
+    } else {
+      hash = await onRedeem();
+    }
+    if (hash) {
+      setTxHash(hash);
+      setWithdrawAmount("");
+    }
+  };
+
+  const withdrawPct = useMemo(() => {
+    if (withdrawMode !== "partial" || !withdrawAmount || position.shares <= BigInt(0)) return 100;
+    try {
+      const requested = parsePAS(withdrawAmount);
+      if (requested >= position.shares) return 100;
+      return Number((requested * BigInt(100)) / position.shares);
+    } catch {
+      return 0;
+    }
+  }, [withdrawMode, withdrawAmount, position.shares]);
+
+  const estimatedPusd = depositAmount
+    ? formatPAS((parsePAS(depositAmount) * BigInt(10000)) / BigInt(15000))
+    : "0.0000";
+
+  return (
+    <div className="w-full max-w-md mx-auto rounded-2xl bg-polkadot-card border border-polkadot-border overflow-hidden">
+      <div className="flex border-b border-polkadot-border" role="tablist" aria-label="Vault actions">
+        <button
+          role="tab"
+          aria-selected={activeTab === "deposit"}
+          aria-controls="panel-deposit"
+          onClick={() => setActiveTab("deposit")}
+          className={`flex-1 py-3 text-sm font-medium transition-colors ${
+            activeTab === "deposit"
+              ? "text-white bg-polkadot-dark"
+              : "text-gray-500 hover:text-gray-300"
+          }`}
+        >
+          Deposit
+        </button>
+        <button
+          role="tab"
+          aria-selected={activeTab === "withdraw"}
+          aria-controls="panel-withdraw"
+          onClick={() => setActiveTab("withdraw")}
+          className={`flex-1 py-3 text-sm font-medium transition-colors ${
+            activeTab === "withdraw"
+              ? "text-white bg-polkadot-dark"
+              : "text-gray-500 hover:text-gray-300"
+          }`}
+        >
+          Withdraw
+        </button>
+      </div>
+
+      <div className="p-6">
+        {!isConnected ? (
+          <p className="text-center text-gray-500 py-8">Connect your wallet to get started</p>
+        ) : activeTab === "deposit" ? (
+          <div id="panel-deposit" role="tabpanel" className="space-y-4">
+            <div>
+              <label htmlFor="deposit-amount" className="block text-xs text-gray-500 mb-1.5">
+                Amount (PAS)
+              </label>
+              <div className="relative">
+                <input
+                  id="deposit-amount"
+                  type="text"
+                  inputMode="decimal"
+                  value={depositAmount}
+                  onChange={(e) => setDepositAmount(e.target.value.replace(/[^0-9.]/g, ""))}
+                  placeholder="0.0"
+                  aria-label="PAS amount to deposit"
+                  className="w-full px-4 py-3 rounded-lg bg-polkadot-darker border border-polkadot-border text-white text-lg focus:outline-none focus:border-polkadot-pink focus:ring-1 focus:ring-polkadot-pink"
+                />
+                <div className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-gray-500">
+                  Balance: {formatPAS(position.nativeBalance)} PAS
+                </div>
+              </div>
+            </div>
+
+            <div className="p-3 rounded-lg bg-polkadot-darker/50 text-xs text-gray-400 space-y-1">
+              <div className="flex justify-between">
+                <span>You receive (pUSD)</span>
+                <span className="text-white">{estimatedPusd}</span>
+              </div>
+              <div className="flex justify-between">
+                <span>Collateral ratio</span>
+                <span>{COLLATERAL_RATIO_DISPLAY}%</span>
+              </div>
+              <div className="flex justify-between">
+                <span>Vault shares</span>
+                <span>1:1 (initial)</span>
+              </div>
+            </div>
+
+            <button
+              onClick={handleDeposit}
+              disabled={!depositAmount || txPending}
+              aria-label="Deposit PAS and mint pUSD stablecoin"
+              className="w-full py-3 rounded-lg bg-gradient-polkadot text-white font-medium hover:opacity-90 transition-opacity disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {txPending ? "Processing..." : "Deposit & Mint pUSD"}
+            </button>
+          </div>
+        ) : (
+          <div id="panel-withdraw" role="tabpanel" className="space-y-4">
+            <div className="p-4 rounded-lg bg-polkadot-darker/50 space-y-2">
+              <div className="flex justify-between text-sm">
+                <span className="text-gray-500">Your shares</span>
+                <span className="text-white">{formatPAS(position.shares)} pyxDOT</span>
+              </div>
+              <div className="flex justify-between text-sm">
+                <span className="text-gray-500">Share value</span>
+                <span className="text-white">{formatPAS(position.shareValue)} PAS</span>
+              </div>
+              <div className="flex justify-between text-sm">
+                <span className="text-gray-500">pUSD to burn</span>
+                <span className="text-white">{formatPAS(position.pusdBalance)} pUSD</span>
+              </div>
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                onClick={() => setWithdrawMode("all")}
+                className={`flex-1 py-2 text-xs rounded-lg border transition-colors ${
+                  withdrawMode === "all"
+                    ? "border-polkadot-pink text-white bg-polkadot-pink/10"
+                    : "border-polkadot-border text-gray-500 hover:text-gray-300"
+                }`}
+              >
+                Withdraw All
+              </button>
+              <button
+                onClick={() => setWithdrawMode("partial")}
+                className={`flex-1 py-2 text-xs rounded-lg border transition-colors ${
+                  withdrawMode === "partial"
+                    ? "border-polkadot-pink text-white bg-polkadot-pink/10"
+                    : "border-polkadot-border text-gray-500 hover:text-gray-300"
+                }`}
+              >
+                Partial
+              </button>
+            </div>
+
+            {withdrawMode === "partial" && (
+              <div>
+                <label htmlFor="withdraw-shares" className="block text-xs text-gray-500 mb-1.5">
+                  Shares to redeem (pyxDOT)
+                </label>
+                <input
+                  id="withdraw-shares"
+                  type="text"
+                  inputMode="decimal"
+                  value={withdrawAmount}
+                  onChange={(e) => setWithdrawAmount(e.target.value.replace(/[^0-9.]/g, ""))}
+                  placeholder="0.0"
+                  aria-label="Number of vault shares to redeem"
+                  className="w-full px-4 py-3 rounded-lg bg-polkadot-darker border border-polkadot-border text-white text-lg focus:outline-none focus:border-polkadot-pink focus:ring-1 focus:ring-polkadot-pink"
+                />
+                <div className="mt-1 text-xs text-gray-500">
+                  {withdrawPct}% of position
+                </div>
+              </div>
+            )}
+
+            <button
+              onClick={handleRedeem}
+              disabled={
+                position.shares <= BigInt(0) ||
+                txPending ||
+                (withdrawMode === "partial" && !withdrawAmount)
+              }
+              aria-label={withdrawMode === "all" ? "Withdraw all vault shares" : "Withdraw partial vault shares"}
+              className="w-full py-3 rounded-lg bg-gradient-polkadot text-white font-medium hover:opacity-90 transition-opacity disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {txPending
+                ? "Processing..."
+                : withdrawMode === "all"
+                ? "Withdraw All"
+                : "Withdraw Partial"}
+            </button>
+          </div>
+        )}
+
+        {txHash && (
+          <div className="mt-4 p-3 rounded-lg bg-green-900/20 border border-green-700/30 text-xs" role="alert">
+            <p className="text-green-400">Transaction confirmed</p>
+            <a
+              href={`https://blockscout-testnet.polkadot.io/tx/${txHash}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-green-500 hover:underline break-all"
+            >
+              View on Blockscout
+            </a>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+
+
+================================================
+FILE: frontend/src/components/WalletConnect.tsx
+================================================
+"use client";
+
+import { useState, useEffect } from "react";
+import type { WalletState } from "@/types";
+
+interface WalletConnectProps {
+  wallet: WalletState;
+  isConnecting: boolean;
+  onConnect: () => void;
+  onSwitchChain: () => void;
+}
+
+export function WalletConnect({ wallet, isConnecting, onConnect, onSwitchChain }: WalletConnectProps) {
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+
+  if (!mounted) {
+    return (
+      <div className="px-4 py-2 rounded-lg bg-polkadot-card border border-polkadot-border text-sm text-gray-500">
+        Loading...
+      </div>
+    );
+  }
+
+  if (!wallet.isConnected) {
+    return (
+      <button
+        onClick={onConnect}
+        disabled={isConnecting}
+        aria-label="Connect MetaMask wallet"
+        className="px-4 py-2 rounded-lg bg-gradient-polkadot text-white text-sm font-medium hover:opacity-90 transition-opacity disabled:opacity-50"
+      >
+        {isConnecting ? "Connecting..." : "Connect Wallet"}
+      </button>
+    );
+  }
+
+  if (!wallet.isCorrectChain) {
+    return (
+      <button
+        onClick={onSwitchChain}
+        aria-label="Switch network to Polkadot Hub TestNet"
+        className="px-4 py-2 rounded-lg bg-yellow-600 text-white text-sm font-medium hover:bg-yellow-700 transition-colors"
+      >
+        Switch to Polkadot Hub
+      </button>
+    );
+  }
+
+  const shortAddr = wallet.address
+    ? `${wallet.address.slice(0, 6)}...${wallet.address.slice(-4)}`
+    : "";
+
+  return (
+    <div className="flex items-center gap-3">
+      <span
+        className="px-3 py-1.5 rounded-full bg-green-900/30 border border-green-700/50 text-green-400 text-xs"
+        role="status"
+        aria-label="Connected to Polkadot Hub TestNet"
+      >
+        Polkadot Hub TestNet
+      </span>
+      <span
+        className="px-3 py-1.5 rounded-lg bg-polkadot-card border border-polkadot-border text-sm text-gray-300"
+        aria-label={`Connected wallet address: ${wallet.address}`}
+      >
+        {shortAddr}
+      </span>
+    </div>
+  );
+}
+
+
+
+================================================
+FILE: frontend/src/hooks/useStablecoin.ts
+================================================
+"use client";
+
+import { useState, useEffect, useCallback } from "react";
+import { publicClient } from "@/utils/viem";
+import { CONTRACT_ADDRESSES } from "@/utils/constants";
+import { PUSD_ABI } from "@/utils/contracts";
+
+export function useStablecoin() {
+  const [totalSupply, setTotalSupply] = useState<bigint>(BigInt(0));
+
+  const pusdAddr = CONTRACT_ADDRESSES.PUSDStablecoin;
+
+  const fetchSupply = useCallback(async () => {
+    if (!pusdAddr) return;
+    try {
+      const supply = await publicClient.readContract({
+        address: pusdAddr,
+        abi: PUSD_ABI,
+        functionName: "totalSupply",
+      });
+      setTotalSupply(supply as bigint);
+    } catch {
+      // Contract not deployed yet
+    }
+  }, [pusdAddr]);
+
+  useEffect(() => {
+    fetchSupply();
+    const interval = setInterval(fetchSupply, 15000);
+    return () => clearInterval(interval);
+  }, [fetchSupply]);
+
+  return { totalSupply, refresh: fetchSupply };
+}
+
+
+
+================================================
+FILE: frontend/src/hooks/useVault.ts
+================================================
+"use client";
+
+import { useState, useEffect, useCallback } from "react";
+import { toast } from "sonner";
+import { publicClient, getWalletClient } from "@/utils/viem";
+import { CONTRACT_ADDRESSES } from "@/utils/constants";
+import { VAULT_ABI, WPAS_ABI, PUSD_ABI } from "@/utils/contracts";
+import type { VaultStats, UserPosition } from "@/types";
+
+const ZERO = BigInt(0);
+const MAX_UINT256 = BigInt("0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff");
+
+export function useVault(userAddress: string | null) {
+  const [stats, setStats] = useState<VaultStats>({
+    totalAssets: ZERO,
+    totalSupply: ZERO,
+    totalStaked: ZERO,
+    totalPUSDMinted: ZERO,
+    collateralRatioBps: BigInt(15000),
+    projectedTotalValue: ZERO,
+  });
+
+  const [position, setPosition] = useState<UserPosition>({
+    shares: ZERO,
+    pusdBalance: ZERO,
+    wpasBalance: ZERO,
+    nativeBalance: ZERO,
+    shareValue: ZERO,
+  });
+
+  const [isLoading, setIsLoading] = useState(false);
+  const [txPending, setTxPending] = useState(false);
+
+  const vaultAddr = CONTRACT_ADDRESSES.PolkaYieldXVault;
+  const wpasAddr = CONTRACT_ADDRESSES.WPAS;
+  const pusdAddr = CONTRACT_ADDRESSES.PUSDStablecoin;
+
+  const hasContracts = vaultAddr && wpasAddr && pusdAddr;
+
+  const fetchStats = useCallback(async () => {
+    if (!hasContracts) return;
+    try {
+      const [totalAssets, totalSupply, totalStaked, totalPUSDMinted, collateralRatioBps, projectedTotalValue] =
+        await Promise.all([
+          publicClient.readContract({ address: vaultAddr, abi: VAULT_ABI, functionName: "totalAssets" }),
+          publicClient.readContract({ address: vaultAddr, abi: VAULT_ABI, functionName: "totalSupply" }),
+          publicClient.readContract({ address: vaultAddr, abi: VAULT_ABI, functionName: "totalStaked" }),
+          publicClient.readContract({ address: vaultAddr, abi: VAULT_ABI, functionName: "totalPUSDMinted" }),
+          publicClient.readContract({ address: vaultAddr, abi: VAULT_ABI, functionName: "collateralRatioBps" }),
+          publicClient.readContract({ address: vaultAddr, abi: VAULT_ABI, functionName: "projectedTotalValue" }),
+        ]);
+      setStats({
+        totalAssets: totalAssets as bigint,
+        totalSupply: totalSupply as bigint,
+        totalStaked: totalStaked as bigint,
+        totalPUSDMinted: totalPUSDMinted as bigint,
+        collateralRatioBps: collateralRatioBps as bigint,
+        projectedTotalValue: projectedTotalValue as bigint,
+      });
+    } catch {
+      // Contracts not deployed yet or read error
+    }
+  }, [hasContracts, vaultAddr]);
+
+  const fetchPosition = useCallback(async () => {
+    if (!hasContracts || !userAddress) return;
+    const addr = userAddress as `0x${string}`;
+    try {
+      const [shares, pusdBalance, wpasBalance, nativeBalance] = await Promise.all([
+        publicClient.readContract({ address: vaultAddr, abi: VAULT_ABI, functionName: "balanceOf", args: [addr] }),
+        publicClient.readContract({ address: pusdAddr, abi: PUSD_ABI, functionName: "balanceOf", args: [addr] }),
+        publicClient.readContract({ address: wpasAddr, abi: WPAS_ABI, functionName: "balanceOf", args: [addr] }),
+        publicClient.getBalance({ address: addr }),
+      ]);
+
+      let shareValue = ZERO;
+      if ((shares as bigint) > ZERO) {
+        shareValue = (await publicClient.readContract({
+          address: vaultAddr,
+          abi: VAULT_ABI,
+          functionName: "convertToAssets",
+          args: [shares as bigint],
+        })) as bigint;
+      }
+
+      setPosition({
+        shares: shares as bigint,
+        pusdBalance: pusdBalance as bigint,
+        wpasBalance: wpasBalance as bigint,
+        nativeBalance: nativeBalance as bigint,
+        shareValue,
+      });
+    } catch {
+      // Read error
+    }
+  }, [hasContracts, userAddress, vaultAddr, wpasAddr, pusdAddr]);
+
+  const refresh = useCallback(async () => {
+    setIsLoading(true);
+    await Promise.all([fetchStats(), fetchPosition()]);
+    setIsLoading(false);
+  }, [fetchStats, fetchPosition]);
+
+  useEffect(() => {
+    refresh();
+    const interval = setInterval(refresh, 15000);
+    return () => clearInterval(interval);
+  }, [refresh]);
+
+  const wrapAndDeposit = useCallback(
+    async (amountWei: bigint) => {
+      if (!hasContracts || !userAddress) return;
+      const walletClient = getWalletClient();
+      if (!walletClient) return;
+
+      setTxPending(true);
+      const toastId = toast.loading("Wrapping PAS...");
+      try {
+        const addr = userAddress as `0x${string}`;
+
+        const wrapHash = await walletClient.writeContract({
+          address: wpasAddr,
+          abi: WPAS_ABI,
+          functionName: "deposit",
+          value: amountWei,
+          account: addr,
+        });
+        await publicClient.waitForTransactionReceipt({ hash: wrapHash });
+        toast.loading("Approving WPAS...", { id: toastId });
+
+        const approveHash = await walletClient.writeContract({
+          address: wpasAddr,
+          abi: WPAS_ABI,
+          functionName: "approve",
+          args: [vaultAddr, amountWei],
+          account: addr,
+        });
+        await publicClient.waitForTransactionReceipt({ hash: approveHash });
+        toast.loading("Approving pUSD burn...", { id: toastId });
+
+        const pusdApproveHash = await walletClient.writeContract({
+          address: pusdAddr,
+          abi: PUSD_ABI,
+          functionName: "approve",
+          args: [vaultAddr, MAX_UINT256],
+          account: addr,
+        });
+        await publicClient.waitForTransactionReceipt({ hash: pusdApproveHash });
+        toast.loading("Depositing into vault...", { id: toastId });
+
+        const depositHash = await walletClient.writeContract({
+          address: vaultAddr,
+          abi: VAULT_ABI,
+          functionName: "deposit",
+          args: [amountWei, addr],
+          account: addr,
+        });
+        await publicClient.waitForTransactionReceipt({ hash: depositHash });
+
+        toast.success("Deposit confirmed!", { id: toastId });
+        await refresh();
+        return depositHash;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Transaction failed";
+        toast.error(msg.length > 100 ? "Transaction failed or rejected" : msg, { id: toastId });
+      } finally {
+        setTxPending(false);
+      }
+    },
+    [hasContracts, userAddress, wpasAddr, vaultAddr, pusdAddr, refresh]
+  );
+
+  const redeemShares = useCallback(
+    async (sharesToRedeem: bigint) => {
+      if (!hasContracts || !userAddress) return;
+      const walletClient = getWalletClient();
+      if (!walletClient) return;
+      if (sharesToRedeem <= ZERO) return;
+
+      setTxPending(true);
+      const toastId = toast.loading("Approving pUSD burn...");
+      try {
+        const addr = userAddress as `0x${string}`;
+
+        const pusdBalance = position.pusdBalance;
+        if (pusdBalance > ZERO) {
+          const approveHash = await walletClient.writeContract({
+            address: pusdAddr,
+            abi: PUSD_ABI,
+            functionName: "approve",
+            args: [vaultAddr, MAX_UINT256],
+            account: addr,
+          });
+          await publicClient.waitForTransactionReceipt({ hash: approveHash });
+        }
+        toast.loading("Redeeming shares...", { id: toastId });
+
+        const redeemHash = await walletClient.writeContract({
+          address: vaultAddr,
+          abi: VAULT_ABI,
+          functionName: "redeem",
+          args: [sharesToRedeem, addr, addr],
+          account: addr,
+        });
+        await publicClient.waitForTransactionReceipt({ hash: redeemHash });
+
+        toast.success("Withdrawal confirmed!", { id: toastId });
+        await refresh();
+        return redeemHash;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Transaction failed";
+        toast.error(msg.length > 100 ? "Transaction failed or rejected" : msg, { id: toastId });
+      } finally {
+        setTxPending(false);
+      }
+    },
+    [hasContracts, userAddress, vaultAddr, pusdAddr, position.pusdBalance, refresh]
+  );
+
+  const redeemAll = useCallback(async () => {
+    return redeemShares(position.shares);
+  }, [redeemShares, position.shares]);
+
+  return { stats, position, isLoading, txPending, refresh, wrapAndDeposit, redeemAll, redeemShares };
+}
+
+
+
+================================================
+FILE: frontend/src/hooks/useWallet.ts
+================================================
+"use client";
+
+import { useState, useEffect, useCallback } from "react";
+import { POLKADOT_HUB_TESTNET } from "@/utils/constants";
+import { switchToPolkadotHub } from "@/utils/viem";
+import type { WalletState } from "@/types";
+
+declare global {
+  interface Window {
+    ethereum?: {
+      request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
+      on: (event: string, handler: (...args: unknown[]) => void) => void;
+      removeListener: (event: string, handler: (...args: unknown[]) => void) => void;
+    };
+  }
+}
+
+export function useWallet() {
+  const [wallet, setWallet] = useState<WalletState>({
+    address: null,
+    chainId: null,
+    isConnected: false,
+    isCorrectChain: false,
+  });
+  const [isConnecting, setIsConnecting] = useState(false);
+
+  const updateChain = useCallback((chainIdHex: unknown) => {
+    const chainId = parseInt(chainIdHex as string, 16);
+    setWallet((prev) => ({
+      ...prev,
+      chainId,
+      isCorrectChain: chainId === POLKADOT_HUB_TESTNET.id,
+    }));
+  }, []);
+
+  const updateAccounts = useCallback((accounts: unknown) => {
+    const accs = accounts as string[];
+    if (accs.length === 0) {
+      setWallet({ address: null, chainId: null, isConnected: false, isCorrectChain: false });
+    } else {
+      setWallet((prev) => ({ ...prev, address: accs[0], isConnected: true }));
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!window.ethereum) return;
+
+    window.ethereum
+      .request({ method: "eth_accounts" })
+      .then((accounts) => {
+        const accs = accounts as string[];
+        if (accs.length > 0) {
+          setWallet((prev) => ({ ...prev, address: accs[0], isConnected: true }));
+        }
+      })
+      .catch(() => {});
+
+    window.ethereum
+      .request({ method: "eth_chainId" })
+      .then((chainIdHex) => updateChain(chainIdHex))
+      .catch(() => {});
+
+    window.ethereum.on("accountsChanged", updateAccounts);
+    window.ethereum.on("chainChanged", updateChain);
+
+    return () => {
+      window.ethereum?.removeListener("accountsChanged", updateAccounts);
+      window.ethereum?.removeListener("chainChanged", updateChain);
+    };
+  }, [updateAccounts, updateChain]);
+
+  const connect = useCallback(async () => {
+    if (!window.ethereum) {
+      window.open("https://metamask.io/download/", "_blank");
+      return;
+    }
+    setIsConnecting(true);
+    try {
+      const accounts = (await window.ethereum.request({
+        method: "eth_requestAccounts",
+      })) as string[];
+      const chainIdHex = (await window.ethereum.request({
+        method: "eth_chainId",
+      })) as string;
+      const chainId = parseInt(chainIdHex, 16);
+      const isCorrectChain = chainId === POLKADOT_HUB_TESTNET.id;
+
+      setWallet({
+        address: accounts[0],
+        chainId,
+        isConnected: true,
+        isCorrectChain,
+      });
+
+      if (!isCorrectChain) {
+        await switchToPolkadotHub();
+      }
+    } catch {
+      // User rejected
+    } finally {
+      setIsConnecting(false);
+    }
+  }, []);
+
+  const switchChain = useCallback(async () => {
+    await switchToPolkadotHub();
+  }, []);
+
+  return { wallet, isConnecting, connect, switchChain };
+}
+
+
+
+================================================
+FILE: frontend/src/types/index.ts
+================================================
+export interface VaultStats {
+  totalAssets: bigint;
+  totalSupply: bigint;
+  totalStaked: bigint;
+  totalPUSDMinted: bigint;
+  collateralRatioBps: bigint;
+  projectedTotalValue: bigint;
+}
+
+export interface UserPosition {
+  shares: bigint;
+  pusdBalance: bigint;
+  wpasBalance: bigint;
+  nativeBalance: bigint;
+  shareValue: bigint;
+}
+
+export interface TransactionEvent {
+  type: "deposit" | "withdraw" | "mint" | "burn";
+  amount: string;
+  txHash: string;
+  timestamp: number;
+}
+
+export interface WalletState {
+  address: string | null;
+  chainId: number | null;
+  isConnected: boolean;
+  isCorrectChain: boolean;
+}
+
+
+
+================================================
+FILE: frontend/src/utils/constants.ts
+================================================
+export const POLKADOT_HUB_TESTNET = {
+  id: 420420417,
+  name: "Polkadot Hub TestNet",
+  nativeCurrency: {
+    name: "PAS",
+    symbol: "PAS",
+    decimals: 18,
+  },
+  rpcUrl: "https://eth-rpc-testnet.polkadot.io/",
+  blockExplorer: "https://blockscout-testnet.polkadot.io/",
+  faucet: "https://faucet.polkadot.io/",
+};
+
+// Update these after deploying contracts
+export const CONTRACT_ADDRESSES = {
+  WPAS: "0x10325B903F600AB474D4dF833b23a8EE4002803D" as `0x${string}`,
+  PUSDStablecoin: "0x68c6CD3C3d35692A94289ddb8c04b2e993d983B0" as `0x${string}`,
+  StakingManager: "0x53d4256dc94B1ba9d336045E8Bc76fA0AeE41CC1" as `0x${string}`,
+  PolkaYieldXVault: "0xa46493675333fa7E80235833D3ebAfD2D857E3B9" as `0x${string}`,
+  YieldRouter: "0x6f1E9b9De3a8D3691342D14D758d8333f6fE1C07" as `0x${string}`,
+  YieldOptimizer: "0x33E3fD31eaCf3E8C6b7E1c7d4430eFEf8102509d" as `0x${string}`,
+  MockPriceOracle: "" as `0x${string}`,
+};
+
+export const COLLATERAL_RATIO_DISPLAY = 150; // percent
+export const MOCK_APY = 12.0; // percent
+
+export const formatPAS = (value: bigint): string => {
+  const whole = value / BigInt(1e18);
+  const fraction = value % BigInt(1e18);
+  const fractionStr = fraction.toString().padStart(18, "0").slice(0, 4);
+  return `${whole}.${fractionStr}`;
+};
+
+export const parsePAS = (value: string): bigint => {
+  const [whole, fraction = ""] = value.split(".");
+  const paddedFraction = fraction.padEnd(18, "0").slice(0, 18);
+  return BigInt(whole || "0") * BigInt(1e18) + BigInt(paddedFraction);
+};
+
+
+
+================================================
+FILE: frontend/src/utils/contracts.ts
+================================================
+export const WPAS_ABI = [
+  {
+    type: "function",
+    name: "deposit",
+    inputs: [],
+    outputs: [],
+    stateMutability: "payable",
+  },
+  {
+    type: "function",
+    name: "withdraw",
+    inputs: [{ name: "amount", type: "uint256" }],
+    outputs: [],
+    stateMutability: "nonpayable",
+  },
+  {
+    type: "function",
+    name: "balanceOf",
+    inputs: [{ name: "account", type: "address" }],
+    outputs: [{ name: "", type: "uint256" }],
+    stateMutability: "view",
+  },
+  {
+    type: "function",
+    name: "approve",
+    inputs: [
+      { name: "spender", type: "address" },
+      { name: "amount", type: "uint256" },
+    ],
+    outputs: [{ name: "", type: "bool" }],
+    stateMutability: "nonpayable",
+  },
+  {
+    type: "function",
+    name: "allowance",
+    inputs: [
+      { name: "owner", type: "address" },
+      { name: "spender", type: "address" },
+    ],
+    outputs: [{ name: "", type: "uint256" }],
+    stateMutability: "view",
+  },
+] as const;
+
+export const VAULT_ABI = [
+  {
+    type: "function",
+    name: "deposit",
+    inputs: [
+      { name: "assets", type: "uint256" },
+      { name: "receiver", type: "address" },
+    ],
+    outputs: [{ name: "shares", type: "uint256" }],
+    stateMutability: "nonpayable",
+  },
+  {
+    type: "function",
+    name: "redeem",
+    inputs: [
+      { name: "shares", type: "uint256" },
+      { name: "receiver", type: "address" },
+      { name: "owner", type: "address" },
+    ],
+    outputs: [{ name: "assets", type: "uint256" }],
+    stateMutability: "nonpayable",
+  },
+  {
+    type: "function",
+    name: "balanceOf",
+    inputs: [{ name: "account", type: "address" }],
+    outputs: [{ name: "", type: "uint256" }],
+    stateMutability: "view",
+  },
+  {
+    type: "function",
+    name: "totalAssets",
+    inputs: [],
+    outputs: [{ name: "", type: "uint256" }],
+    stateMutability: "view",
+  },
+  {
+    type: "function",
+    name: "totalSupply",
+    inputs: [],
+    outputs: [{ name: "", type: "uint256" }],
+    stateMutability: "view",
+  },
+  {
+    type: "function",
+    name: "totalStaked",
+    inputs: [],
+    outputs: [{ name: "", type: "uint256" }],
+    stateMutability: "view",
+  },
+  {
+    type: "function",
+    name: "totalPUSDMinted",
+    inputs: [],
+    outputs: [{ name: "", type: "uint256" }],
+    stateMutability: "view",
+  },
+  {
+    type: "function",
+    name: "collateralRatioBps",
+    inputs: [],
+    outputs: [{ name: "", type: "uint256" }],
+    stateMutability: "view",
+  },
+  {
+    type: "function",
+    name: "projectedTotalValue",
+    inputs: [],
+    outputs: [{ name: "", type: "uint256" }],
+    stateMutability: "view",
+  },
+  {
+    type: "function",
+    name: "previewDeposit",
+    inputs: [{ name: "assets", type: "uint256" }],
+    outputs: [{ name: "shares", type: "uint256" }],
+    stateMutability: "view",
+  },
+  {
+    type: "function",
+    name: "previewRedeem",
+    inputs: [{ name: "shares", type: "uint256" }],
+    outputs: [{ name: "assets", type: "uint256" }],
+    stateMutability: "view",
+  },
+  {
+    type: "function",
+    name: "convertToAssets",
+    inputs: [{ name: "shares", type: "uint256" }],
+    outputs: [{ name: "assets", type: "uint256" }],
+    stateMutability: "view",
+  },
+  {
+    type: "event",
+    name: "Deposit",
+    inputs: [
+      { name: "sender", type: "address", indexed: true },
+      { name: "owner", type: "address", indexed: true },
+      { name: "assets", type: "uint256", indexed: false },
+      { name: "shares", type: "uint256", indexed: false },
+    ],
+  },
+  {
+    type: "event",
+    name: "Withdraw",
+    inputs: [
+      { name: "sender", type: "address", indexed: true },
+      { name: "receiver", type: "address", indexed: true },
+      { name: "owner", type: "address", indexed: true },
+      { name: "assets", type: "uint256", indexed: false },
+      { name: "shares", type: "uint256", indexed: false },
+    ],
+  },
+] as const;
+
+export const PUSD_ABI = [
+  {
+    type: "function",
+    name: "balanceOf",
+    inputs: [{ name: "account", type: "address" }],
+    outputs: [{ name: "", type: "uint256" }],
+    stateMutability: "view",
+  },
+  {
+    type: "function",
+    name: "totalSupply",
+    inputs: [],
+    outputs: [{ name: "", type: "uint256" }],
+    stateMutability: "view",
+  },
+  {
+    type: "function",
+    name: "approve",
+    inputs: [
+      { name: "spender", type: "address" },
+      { name: "amount", type: "uint256" },
+    ],
+    outputs: [{ name: "", type: "bool" }],
+    stateMutability: "nonpayable",
+  },
+  {
+    type: "function",
+    name: "allowance",
+    inputs: [
+      { name: "owner", type: "address" },
+      { name: "spender", type: "address" },
+    ],
+    outputs: [{ name: "", type: "uint256" }],
+    stateMutability: "view",
+  },
+  {
+    type: "function",
+    name: "name",
+    inputs: [],
+    outputs: [{ name: "", type: "string" }],
+    stateMutability: "view",
+  },
+  {
+    type: "function",
+    name: "symbol",
+    inputs: [],
+    outputs: [{ name: "", type: "string" }],
+    stateMutability: "view",
+  },
+] as const;
+
+
+
+================================================
+FILE: frontend/src/utils/viem.ts
+================================================
+import { createPublicClient, createWalletClient, custom, http, defineChain } from "viem";
+import { POLKADOT_HUB_TESTNET } from "./constants";
+
+export const polkadotHubTestnet = defineChain({
+  id: POLKADOT_HUB_TESTNET.id,
+  name: POLKADOT_HUB_TESTNET.name,
+  nativeCurrency: POLKADOT_HUB_TESTNET.nativeCurrency,
+  rpcUrls: {
+    default: { http: [POLKADOT_HUB_TESTNET.rpcUrl] },
+  },
+  blockExplorers: {
+    default: {
+      name: "Blockscout",
+      url: POLKADOT_HUB_TESTNET.blockExplorer,
+    },
+  },
+});
+
+export const publicClient = createPublicClient({
+  chain: polkadotHubTestnet,
+  transport: http(),
+});
+
+export function getWalletClient() {
+  if (typeof window === "undefined" || !window.ethereum) return null;
+  return createWalletClient({
+    chain: polkadotHubTestnet,
+    transport: custom(window.ethereum),
+  });
+}
+
+export async function switchToPolkadotHub(): Promise<boolean> {
+  if (!window.ethereum) return false;
+  const chainIdHex = `0x${POLKADOT_HUB_TESTNET.id.toString(16)}`;
+  try {
+    await window.ethereum.request({
+      method: "wallet_switchEthereumChain",
+      params: [{ chainId: chainIdHex }],
+    });
+    return true;
+  } catch (switchError: unknown) {
+    const err = switchError as { code?: number };
+    if (err.code === 4902) {
+      try {
+        await window.ethereum.request({
+          method: "wallet_addEthereumChain",
+          params: [
+            {
+              chainId: chainIdHex,
+              chainName: POLKADOT_HUB_TESTNET.name,
+              nativeCurrency: POLKADOT_HUB_TESTNET.nativeCurrency,
+              rpcUrls: [POLKADOT_HUB_TESTNET.rpcUrl],
+              blockExplorerUrls: [POLKADOT_HUB_TESTNET.blockExplorer],
+            },
+          ],
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+}
+
+
