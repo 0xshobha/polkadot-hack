@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#E6007A"/>
+      <stop offset="100%" stop-color="#6D3AEE"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="96" fill="url(#grad)"/>
+  <text x="256" y="200" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-weight="800" font-size="160" fill="white">PX</text>
+  <text x="256" y="320" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-weight="600" font-size="56" fill="rgba(255,255,255,0.9)">PolkaYieldX</text>
+  <path d="M180 380 L256 420 L332 380" stroke="rgba(255,255,255,0.6)" stroke-width="6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M196 400 L256 432 L316 400" stroke="rgba(255,255,255,0.4)" stroke-width="4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
